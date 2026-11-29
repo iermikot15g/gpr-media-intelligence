@@ -12,7 +12,7 @@ from reportlab.platypus import (
     Spacer,
     Table,
     TableStyle,
-    PageBreak,
+    KeepTogether,
 )
 
 
@@ -38,8 +38,8 @@ def _table(data, widths=None):
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, -1), "Helvetica"),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-        ("FONTSIZE", (0, 0), (-1, -1), 8),
-        ("LEADING", (0, 0), (-1, -1), 10),
+        ("FONTSIZE", (0, 0), (-1, -1), 7.5),
+        ("LEADING", (0, 0), (-1, -1), 9),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [
@@ -47,8 +47,8 @@ def _table(data, widths=None):
         ]),
         ("LEFTPADDING", (0, 0), (-1, -1), 5),
         ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
     return table
 
@@ -87,8 +87,8 @@ def generate_pdf(report):
         fontSize=12,
         leading=15,
         textColor=colors.HexColor("#172554"),
-        spaceBefore=12,
-        spaceAfter=6,
+        spaceBefore=8,
+        spaceAfter=4,
     )
 
     body_style = ParagraphStyle(
@@ -191,7 +191,6 @@ def generate_pdf(report):
         ])
     story.append(_table(topic_data))
 
-    story.append(Paragraph("Distribusi Prioritas", heading_style))
     priority_data = [["Prioritas", "Jumlah", "Kontribusi", "Perubahan"]]
     for item in priority.get("priority_distribution", []):
         change = item.get("change_percentage")
@@ -201,10 +200,15 @@ def generate_pdf(report):
             str(item.get("percentage", 0)) + "%",
             str(change) + "%" if change is not None else "-",
         ])
-    story.append(_table(priority_data))
+    story.append(KeepTogether([
+        Paragraph("Distribusi Prioritas", heading_style),
+        _table(priority_data),
+    ]))
 
-    story.append(PageBreak())
-    story.append(Paragraph("Daftar Artikel Prioritas", heading_style))
+    story.append(KeepTogether([
+        Paragraph("Daftar Artikel Prioritas", heading_style),
+        Spacer(1, 2),
+    ]))
 
     article_data = [[
         "No.", "Judul Artikel", "Media", "Tanggal",
