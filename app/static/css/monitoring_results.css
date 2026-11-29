@@ -1,0 +1,127 @@
+/* Stage 5.4 — hasil pemantauan */
+.monitoring-results-page { max-width: 1180px; margin: 0 auto; padding: 28px 24px 48px; }
+.results-heading { display:flex; justify-content:space-between; align-items:flex-start; gap:18px; margin-bottom:22px; }
+.results-heading h2 { margin:0 0 8px; }
+.muted { color:#64748b; }
+.results-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; margin:20px 0; }
+.results-summary > div, .results-panel { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:20px; box-shadow:0 3px 12px rgba(15,23,42,.05); }
+.results-summary span, .results-summary strong { display:block; }
+.results-summary strong { margin-top:8px; font-size:25px; color:#172554; }
+.results-panel h3 { margin:0 0 18px; }
+.matched-articles { display:grid; gap:14px; }
+.matched-article { border:1px solid #e2e8f0; border-radius:10px; padding:18px; }
+.matched-article h4 { margin:0 0 10px; font-size:17px; }
+.matched-article h4 a { color:#1e3a8a; text-decoration:none; }
+.matched-article h4 a:hover { text-decoration:underline; }
+.article-meta { display:flex; flex-wrap:wrap; gap:8px 18px; color:#64748b; font-size:13px; }
+.matched-article p { color:#475569; line-height:1.6; }
+.matched-keywords { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:12px 0; font-size:13px; }
+.matched-keywords span { background:#eff6ff; color:#1d4ed8; border-radius:6px; padding:4px 8px; }
+.article-url { font-size:13px; }
+.empty-results { text-align:center; border:1px dashed #cbd5e1; border-radius:10px; padding:36px 18px; color:#475569; }
+.empty-results p { margin-bottom:0; }
+.notice { border-radius:8px; padding:13px 16px; margin:16px 0; }
+.warning-notice { background:#fef3c7; color:#92400e; }
+@media (max-width:700px) { .monitoring-results-page { padding:20px 14px 36px; } .results-heading { flex-direction:column; } .results-summary { grid-template-columns:1fr; gap:10px; } }
+
+/* Penanda prioritas relevansi Stage 5.4 */
+.relevance-assessment {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0 6px;
+    font-size: 13px;
+}
+.relevance-assessment strong {
+    display: inline-block;
+    border-radius: 6px;
+    padding: 5px 9px;
+}
+.relevance-assessment > span {
+    color: #64748b;
+}
+.relevance-high strong {
+    background: #dcfce7;
+    color: #166534;
+}
+.relevance-medium strong {
+    background: #fef3c7;
+    color: #92400e;
+}
+.relevance-review strong {
+    background: #e2e8f0;
+    color: #334155;
+}
+.relevance-reasons {
+    margin: 4px 0 10px;
+    padding-left: 20px;
+    color: #64748b;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+
+/* Stage 5.5 — filter dan pengelompokan hasil */
+.filter-panel {
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    padding: 20px;
+    margin: 20px 0;
+    box-shadow: 0 3px 12px rgba(15,23,42,.05);
+}
+.filter-panel h3 { margin: 0 0 16px; }
+.results-filter-form {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+}
+.filter-field { display: flex; flex-direction: column; gap: 6px; }
+.filter-field label { color: #334155; font-size: 13px; font-weight: 600; }
+.filter-field input, .filter-field select {
+    width: 100%;
+    min-height: 40px;
+    border: 1px solid #cbd5e1;
+    border-radius: 7px;
+    padding: 8px 10px;
+    color: #1e293b;
+    background: #fff;
+    font: inherit;
+}
+.filter-actions {
+    display: flex;
+    align-items: end;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.filter-actions .button { min-height: 40px; }
+.filter-counts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 22px;
+    margin-top: 15px;
+    color: #64748b;
+    font-size: 13px;
+}
+.filter-counts strong { color: #172554; }
+.result-groups { display: grid; gap: 22px; }
+.result-group > h4 {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0 0 12px;
+    padding: 11px 13px;
+    border-radius: 8px;
+    background: #f1f5f9;
+    color: #1e293b;
+}
+.result-group > h4 span { color: #64748b; font-size: 13px; font-weight: 500; }
+@media (max-width: 900px) {
+    .results-filter-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+    .results-filter-form { grid-template-columns: 1fr; }
+    .filter-actions { align-items: stretch; flex-direction: column; }
+    .filter-actions .button { text-align: center; }
+}

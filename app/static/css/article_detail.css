@@ -1,0 +1,136 @@
+
+.article-detail-page {
+    max-width: 1040px;
+    margin: 30px auto;
+    padding: 0 22px;
+}
+
+/* Kembali ke arsip */
+
+.article-detail-page .back-link {
+    display: inline-block;
+    margin-bottom: 18px;
+    color: #2563eb;
+    text-decoration: none;
+    font-size: 14px;
+}
+
+.article-detail-page .back-link:hover {
+    text-decoration: underline;
+}
+
+/* Panel utama */
+
+.article-detail-page .detail-panel {
+    background: #ffffff;
+    padding: 30px;
+    border-radius: 12px;
+    box-shadow: 0 2px 10px #0000000d;
+}
+
+.article-detail-page h2 {
+    margin: 0 0 22px;
+    color: #172554;
+    font-size: 25px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.article-detail-page h3 {
+    margin: 25px 0 15px;
+    color: #172554;
+    font-size: 19px;
+}
+
+/* Metadata artikel */
+
+.article-detail-page .metadata {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 18px;
+    margin: 22px 0;
+}
+
+.article-detail-page .metadata p {
+    margin: 9px 0;
+    font-size: 14px;
+    line-height: 1.6;
+    color: #475569;
+    overflow-wrap: anywhere;
+}
+
+.article-detail-page .metadata strong {
+    color: #1e293b;
+}
+
+/* Ringkasan */
+
+.article-detail-page .summary {
+    padding: 17px;
+    margin-bottom: 24px;
+    background: #eff6ff;
+    border-left: 4px solid #2563eb;
+    border-radius: 4px;
+    color: #1e3a8a;
+    line-height: 1.7;
+}
+
+.article-detail-page .summary p {
+    margin: 8px 0 0;
+    color: #334155;
+}
+
+/* Isi artikel */
+
+.article-detail-page .article-content {
+    color: #334155;
+    font-size: 15px;
+    line-height: 1.9;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/* Tombol artikel asli */
+
+.article-detail-page .source-button {
+    display: inline-block;
+    margin-top: 25px;
+    padding: 12px 19px;
+    background: #2563eb;
+    color: #ffffff;
+    text-decoration: none;
+    border-radius: 7px;
+    font-size: 14px;
+    font-weight: bold;
+}
+
+.article-detail-page .source-button:hover {
+    background: #1d4ed8;
+}
+
+/* Responsif */
+
+@media (max-width: 650px) {
+    .article-detail-page {
+        margin: 18px auto;
+        padding: 0 12px;
+    }
+
+    .article-detail-page .detail-panel {
+        padding: 19px;
+    }
+
+    .article-detail-page h2 {
+        font-size: 21px;
+    }
+
+    .article-detail-page .metadata {
+        padding: 14px;
+    }
+
+    .article-detail-page .article-content {
+        font-size: 14px;
+        line-height: 1.8;
+    }
+}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+
+{% block title %}Monitoring Topics - GPR Media Intelligence{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="{{ url_for('static', path='css/monitoring_topics.css') }}">
+{% endblock %}
+
+{% block content %}
+<div class="topics-page">
+    <div class="page-heading"><div><h2>Monitoring Topics</h2><p class="muted">Kelola topik, kata kunci, dan media yang menjadi cakupan pemantauan.</p></div></div>
+    {% if message %}<div class="message">{{ message }}</div>{% endif %}
+    {% if error %}<div class="message error">{{ error }}</div>{% endif %}
+    <section class="stats">
+        <div class="stat"><span class="stat-label">Total Topik</span><strong>{{ topics|length }}</strong></div>
+        <div class="stat"><span class="stat-label">Topik Aktif</span><strong>{{ active_topics }}</strong></div>
+        <div class="stat"><span class="stat-label">Topik Nonaktif</span><strong>{{ inactive_topics }}</strong></div>
+    </section>
+    <div class="topics-layout">
+        <section class="panel topic-form-panel">
+            {% if edit_topic %}<h3>Ubah Topik Pemantauan</h3><p class="muted">Perbarui identitas topik, kata kunci, dan media pemantauan.</p>
+            <form method="post" action="/monitoring/topics/{{ edit_topic.id }}/edit">
+                <label for="topic-name">Nama topik</label><input id="topic-name" type="text" name="name" maxlength="200" required value="{{ edit_name_value if edit_name_value is defined else edit_topic.name }}">
+                <label for="topic-description">Deskripsi</label><textarea id="topic-description" name="description" rows="3">{{ edit_description_value if edit_description_value is defined else (edit_topic.description or '') }}</textarea>
+                <label for="topic-keywords">Kata kunci</label><textarea id="topic-keywords" name="keywords" rows="6" required placeholder="Satu kata kunci per baris">{{ edit_keywords_text }}</textarea><small>Masukkan satu kata kunci per baris. Pemisah koma juga didukung.</small>
+                <fieldset class="source-picker"><legend>Media pemantauan</legend>{% set selected_ids = edit_selected_source_ids if edit_selected_source_ids is defined else (edit_topic.sources | map(attribute='id') | list) %}{% for source in sources %}<label class="source-option"><input type="checkbox" name="source_ids" value="{{ source.id }}" {% if source.id in selected_ids %}checked{% endif %}><span><strong>{{ source.name }}</strong><small>{{ 'Aktif' if source.is_active else 'Nonaktif' }}</small></span></label>{% else %}<p class="muted">Belum ada media terdaftar.</p>{% endfor %}</fieldset>
+                <div class="form-actions"><button type="submit" class="primary">Simpan Perubahan</button><a class="button secondary" href="/monitoring/topics">Batal</a></div>
+            </form>
+            {% else %}<h3>Buat Topik Pemantauan</h3><p class="muted">Tentukan isu atau tema yang ingin dipantau dari arsip berita.</p>
+            <form method="post" action="/monitoring/topics/add">
+                <label for="topic-name">Nama topik</label><input id="topic-name" type="text" name="name" maxlength="200" required placeholder="Contoh: Infrastruktur Daerah">
+                <label for="topic-description">Deskripsi</label><textarea id="topic-description" name="description" rows="3" placeholder="Keterangan singkat tentang topik"></textarea>
+                <label for="topic-keywords">Kata kunci</label><textarea id="topic-keywords" name="keywords" rows="6" required placeholder="Satu kata kunci per baris"></textarea><small>Masukkan minimal satu kata kunci. Pemisah koma juga didukung.</small>
+                <fieldset class="source-picker"><legend>Media pemantauan</legend>{% for source in sources %}<label class="source-option"><input type="checkbox" name="source_ids" value="{{ source.id }}"><span><strong>{{ source.name }}</strong><small>{{ 'Aktif' if source.is_active else 'Nonaktif' }}</small></span></label>{% else %}<p class="muted">Belum ada media terdaftar.</p>{% endfor %}</fieldset>
+                <button type="submit" class="primary">+ Buat Topik</button>
+            </form>{% endif %}
+        </section>
+        <section class="panel topic-list-panel"><h3>Daftar Topik</h3>
+            {% if topics %}<div class="topic-list">{% for topic in topics %}<article class="topic-card">
+                <div class="topic-card-heading"><div><h4>{{ topic.name }}</h4><span class="status {{ 'active' if topic.is_active else 'inactive' }}">{{ 'Aktif' if topic.is_active else 'Nonaktif' }}</span></div><span class="topic-date">Diperbarui: {{ topic.updated_at.strftime('%d-%m-%Y %H:%M') if topic.updated_at else '-' }}</span></div>
+                {% if topic.description %}<p class="topic-description">{{ topic.description }}</p>{% endif %}
+                <div class="topic-section"><strong>Kata kunci</strong><div class="keyword-list">{% for keyword in topic_keywords.get(topic.id, []) %}<span class="keyword">{{ keyword }}</span>{% endfor %}</div></div>
+                <div class="topic-section"><strong>Media terpilih</strong><p class="source-names">{% if topic.sources %}{{ topic.sources | map(attribute='name') | join(', ') }}{% else %}<span class="muted">Belum ada media dipilih</span>{% endif %}</p></div>
+                <div class="topic-actions"><a class="button secondary" href="/monitoring/topics/{{ topic.id }}/results">Lihat Hasil Pemantauan</a><a class="button secondary" href="/monitoring/topics/{{ topic.id }}/edit">Ubah</a>
+                    <form method="post" action="/monitoring/topics/{{ topic.id }}/toggle"><button type="submit" class="{{ 'warning' if topic.is_active else 'success' }}">{{ 'Nonaktifkan' if topic.is_active else 'Aktifkan' }}</button></form>
+                    <form method="post" action="/monitoring/topics/{{ topic.id }}/delete" onsubmit="return confirm('Hapus topik ini? Artikel dan arsip berita tidak akan dihapus.');"><button type="submit" class="danger">Hapus</button></form>
+                </div></article>{% endfor %}</div>
+            {% else %}<div class="empty-state"><strong>Belum ada topik pemantauan.</strong><p>Buat topik pertama menggunakan formulir di sebelah kiri.</p></div>{% endif %}
+        </section>
+    </div>
+</div>
+{% endblock %}

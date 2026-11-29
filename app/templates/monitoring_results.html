@@ -1,0 +1,149 @@
+{% extends "base.html" %}
+
+{% block title %}Hasil Pemantauan - GPR Media Intelligence{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="{{ url_for('static', path='css/monitoring_results.css') }}">
+{% endblock %}
+
+{% block content %}
+<div class="monitoring-results-page">
+    <div class="results-heading">
+        <div>
+            <h2>Hasil Pemantauan: {{ topic.name }}</h2>
+            <p class="muted">Artikel arsip yang cocok dengan kata kunci dan media pilihan topik ini.</p>
+        </div>
+        <a class="button secondary" href="/monitoring/topics">Kembali ke Monitoring Topics</a>
+    </div>
+
+    {% if not is_active %}
+    <div class="notice warning-notice">Topik ini sedang nonaktif. Aktifkan topik untuk menjalankan pencocokan.</div>
+    {% endif %}
+
+    <section class="results-summary">
+        <div><span class="muted">Status topik</span><strong>{{ 'Aktif' if is_active else 'Nonaktif' }}</strong></div>
+        <div><span class="muted">Hasil ditampilkan</span><strong>{{ match_count }}</strong></div>
+        <div><span class="muted">Total kecocokan</span><strong>{{ total_match_count }}</strong></div>
+    </section>
+
+    {% if is_active %}
+    <div class="notice">
+        <strong>Penilaian relevansi berbasis aturan</strong>
+        <p>Skor mempertimbangkan lokasi kata kunci: judul (5 poin), ringkasan (3 poin), dan isi (1 poin). Frasa beberapa kata dan beberapa kata kunci memberi dukungan tambahan. Skor membantu menentukan prioritas, tetapi tidak memahami makna atau konteks secara sempurna.</p>
+        <p><strong>Prioritas tinggi:</strong> dukungan kecocokan lebih kuat. <strong>Prioritas sedang:</strong> ada kecocokan yang perlu diperiksa. <strong>Perlu ditinjau:</strong> bukti kecocokan terbatas atau ambigu.</p>
+    </div>
+
+    <section class="filter-panel">
+        <h3>Filter dan pengelompokan</h3>
+        <form method="get" action="/monitoring/topics/{{ topic.id }}/results" class="results-filter-form">
+            <div class="filter-field">
+                <label for="filter-q">Cari artikel</label>
+                <input id="filter-q" type="search" name="q" value="{{ filters.q }}" placeholder="Judul, ringkasan, isi, atau kata kunci">
+            </div>
+            <div class="filter-field">
+                <label for="filter-priority">Prioritas</label>
+                <select id="filter-priority" name="priority">
+                    <option value="">Semua prioritas</option>
+                    <option value="high" {% if filters.priority == 'high' %}selected{% endif %}>Prioritas tinggi ({{ priority_counts.high }})</option>
+                    <option value="medium" {% if filters.priority == 'medium' %}selected{% endif %}>Prioritas sedang ({{ priority_counts.medium }})</option>
+                    <option value="review" {% if filters.priority == 'review' %}selected{% endif %}>Perlu ditinjau ({{ priority_counts.review }})</option>
+                </select>
+            </div>
+            <div class="filter-field">
+                <label for="filter-source">Media</label>
+                <select id="filter-source" name="source_id">
+                    <option value="">Semua media</option>
+                    {% for source in topic.sources|sort(attribute='name') %}
+                    <option value="{{ source.id }}" {% if filters.source_id == source.id %}selected{% endif %}>{{ source.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="filter-field">
+                <label for="filter-date-from">Tanggal publikasi dari</label>
+                <input id="filter-date-from" type="date" name="date_from" value="{{ filters.date_from }}">
+            </div>
+            <div class="filter-field">
+                <label for="filter-date-to">Tanggal publikasi sampai</label>
+                <input id="filter-date-to" type="date" name="date_to" value="{{ filters.date_to }}">
+            </div>
+            <div class="filter-field">
+                <label for="filter-group">Kelompokkan hasil</label>
+                <select id="filter-group" name="group_by">
+                    <option value="" {% if not filters.group_by %}selected{% endif %}>Tanpa pengelompokan</option>
+                    <option value="media" {% if filters.group_by == 'media' %}selected{% endif %}>Berdasarkan media</option>
+                    <option value="priority" {% if filters.group_by == 'priority' %}selected{% endif %}>Berdasarkan prioritas</option>
+                </select>
+            </div>
+            <div class="filter-actions">
+                <button class="button" type="submit">Terapkan filter</button>
+                <a class="button secondary" href="/monitoring/topics/{{ topic.id }}/results">Reset filter</a>
+            </div>
+        </form>
+        <div class="filter-counts">
+            <span>Semua kecocokan: <strong>{{ total_match_count }}</strong></span>
+            <span>Ditampilkan setelah filter: <strong>{{ match_count }}</strong></span>
+        </div>
+    </section>
+    {% endif %}
+
+    {% macro article_card(item) %}
+    <article class="matched-article">
+        <h4><a href="/articles/{{ item.article.id }}">{{ item.article.title }}</a></h4>
+        <div class="relevance-assessment relevance-{{ item.relevance_level }}">
+            <strong>{{ item.relevance_label }}</strong>
+            <span>Skor {{ item.relevance_score }}</span>
+        </div>
+        {% if item.relevance_reasons %}
+        <ul class="relevance-reasons">
+            {% for reason in item.relevance_reasons %}<li>{{ reason }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+        <div class="article-meta">
+            <span>{{ item.source.name if item.source else 'Media tidak diketahui' }}</span>
+            <span>Publikasi: {{ item.article.published_at.strftime('%d-%m-%Y %H:%M') if item.article.published_at else 'Tanggal tidak tersedia' }}</span>
+            <span>Dikoleksi: {{ item.article.collected_at.strftime('%d-%m-%Y %H:%M') if item.article.collected_at else '-' }}</span>
+        </div>
+        {% if item.article.summary %}<p>{{ item.article.summary }}</p>{% elif item.article.content %}<p>{{ item.article.content[:300] }}{% if item.article.content|length > 300 %}…{% endif %}</p>{% endif %}
+        <div class="matched-keywords">
+            <strong>Kata kunci cocok:</strong>
+            {% for keyword in item.matched_keywords %}
+            <span>{{ keyword }} ({{ item.match_locations[keyword] | join(', ') }})</span>
+            {% endfor %}
+        </div>
+        <a class="article-url" href="{{ item.article.url }}" target="_blank" rel="noopener noreferrer">Buka artikel sumber</a>
+    </article>
+    {% endmacro %}
+
+    <section class="results-panel">
+        <h3>Artikel yang Cocok</h3>
+        {% if matches %}
+            {% if filters.group_by %}
+                <div class="result-groups">
+                {% for group in grouped_matches %}
+                    <section class="result-group">
+                        <h4>{{ group.label }} <span>({{ group.matches|length }} artikel)</span></h4>
+                        <div class="matched-articles">
+                        {% for item in group.matches %}{{ article_card(item) }}{% endfor %}
+                        </div>
+                    </section>
+                {% endfor %}
+                </div>
+            {% else %}
+                <div class="matched-articles">
+                {% for item in matches %}{{ article_card(item) }}{% endfor %}
+                </div>
+            {% endif %}
+        {% else %}
+        <div class="empty-results">
+            {% if is_active %}
+            <strong>{% if has_filters %}Tidak ada artikel yang sesuai dengan filter.{% else %}Belum ada artikel yang cocok.{% endif %}</strong>
+            <p>{% if has_filters %}Ubah atau reset filter untuk melihat hasil lainnya.{% else %}Belum ditemukan artikel pada media terpilih yang mengandung kata kunci topik ini.{% endif %}</p>
+            {% else %}
+            <strong>Pencocokan tidak dijalankan.</strong>
+            <p>Aktifkan topik terlebih dahulu untuk melihat hasil pemantauan.</p>
+            {% endif %}
+        </div>
+        {% endif %}
+    </section>
+</div>
+{% endblock %}

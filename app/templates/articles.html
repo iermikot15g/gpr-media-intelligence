@@ -1,248 +1,17 @@
 
-<!DOCTYPE html>
-<html lang="id">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Arsip Berita - GPR Media Intelligence</title>
+{% extends "base.html" %}
 
-    <style>
-        * {
-            box-sizing: border-box;
-        }
+{% block title %}Arsip Berita - GPR Media Intelligence{% endblock %}
 
-        body {
-            margin: 0;
-            padding: 0;
-            font-family: Arial, sans-serif;
-            background: #f3f5f9;
-            color: #1f2937;
-        }
+{% block page_css %}
+<link
+    rel="stylesheet"
+    href="{{ url_for('static', path='css/articles.css') }}"
+>
+{% endblock %}
 
-        header {
-            background: #172554;
-            color: white;
-            padding: 22px 30px;
-        }
-
-        header h1 {
-            margin: 0 0 8px;
-            font-size: 24px;
-        }
-
-        header p {
-            margin: 0;
-            color: #cbd5e1;
-        }
-
-        nav {
-            margin-top: 15px;
-        }
-
-        nav a {
-            color: white;
-            text-decoration: none;
-            margin-right: 18px;
-            font-size: 14px;
-        }
-
-        .container {
-            max-width: 1200px;
-            margin: 30px auto;
-            padding: 0 20px;
-        }
-
-        .panel {
-            background: white;
-            padding: 24px;
-            border-radius: 10px;
-            margin-bottom: 22px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
-        }
-
-        h2 {
-            margin-top: 0;
-            color: #172554;
-        }
-
-        .filter-grid {
-            display: grid;
-            grid-template-columns: 2fr 1fr 1fr 1fr 1fr;
-            gap: 12px;
-            align-items: end;
-        }
-
-        label {
-            display: block;
-            margin-bottom: 7px;
-            font-size: 13px;
-            font-weight: bold;
-        }
-
-        input, select {
-            width: 100%;
-            padding: 10px;
-            border: 1px solid #cbd5e1;
-            border-radius: 6px;
-            font-size: 14px;
-        }
-
-        button, .reset-button {
-            display: inline-block;
-            padding: 11px 18px;
-            border: none;
-            border-radius: 6px;
-            background: #2563eb;
-            color: white;
-            font-size: 14px;
-            text-decoration: none;
-            cursor: pointer;
-        }
-
-        .reset-button {
-            background: #64748b;
-        }
-
-        .article-item {
-            padding: 18px 0;
-            border-bottom: 1px solid #e5e7eb;
-        }
-
-        .article-item:last-child {
-            border-bottom: none;
-        }
-
-        .article-item h3 {
-            margin: 0 0 9px;
-            font-size: 18px;
-            line-height: 1.5;
-        }
-
-        .article-item h3 a {
-            color: #1d4ed8;
-            text-decoration: none;
-        }
-
-        .article-item h3 a:hover {
-            text-decoration: underline;
-        }
-
-        .meta {
-            color: #64748b;
-            font-size: 13px;
-            margin-bottom: 9px;
-        }
-
-        .summary {
-            color: #475569;
-            font-size: 14px;
-            line-height: 1.6;
-        }
-
-        .pagination {
-            display: flex;
-            justify-content: center;
-            align-items: center;
-            gap: 12px;
-            margin-top: 24px;
-        }
-
-        .pagination a {
-            padding: 9px 14px;
-            border-radius: 6px;
-            background: #2563eb;
-            color: white;
-            text-decoration: none;
-            font-size: 13px;
-        }
-
-        .pagination span {
-            font-size: 14px;
-            color: #475569;
-        }
-
-        .empty {
-            padding: 30px 10px;
-            text-align: center;
-            color: #64748b;
-        }
-
-        @media (max-width: 800px) {
-            .filter-grid {
-                grid-template-columns: 1fr 1fr;
-            }
-        }
-
-        @media (max-width: 500px) {
-            .filter-grid {
-                grid-template-columns: 1fr;
-            }
-
-            header {
-                padding: 20px;
-            }
-        }
-
-        .stats-grid {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 15px;
-            margin: 20px 0 25px;
-        }
-
-        .stat-card {
-            background: #eff6ff;
-            border: 1px solid #dbeafe;
-            border-radius: 8px;
-            padding: 18px;
-        }
-
-        .stat-label {
-            color: #475569;
-            font-size: 13px;
-            margin-bottom: 10px;
-        }
-
-        .stat-number {
-            color: #172554;
-            font-size: 28px;
-            font-weight: bold;
-        }
-
-        .source-stats {
-            margin-bottom: 25px;
-        }
-
-        .source-stat-row {
-            display: flex;
-            justify-content: space-between;
-            padding: 12px 5px;
-            border-bottom: 1px solid #e5e7eb;
-            font-size: 14px;
-        }
-
-        @media (max-width: 650px) {
-            .stats-grid {
-                grid-template-columns: 1fr;
-            }
-        }
-    </style>
-</head>
-
-<body>
-
-<header>
-    <h1>GPR Media Intelligence</h1>
-    <p>Arsip dan Pemantauan Pemberitaan Media</p>
-
-    <nav>
-        <a href="/sources">Media</a>
-        <a href="/collection">Pengumpulan Berita</a>
-        <a href="/articles">Arsip Berita</a>
-    </nav>
-</header>
-
-<div class="container">
+{% block content %}
+<div class="articles-page">
 
     <div class="panel">
         <h2>Arsip Berita</h2>
@@ -332,14 +101,18 @@
                 <div>
                     <label for="sort">Urutan artikel</label>
                     <select id="sort" name="sort">
-                        <option value="newest" {% if sort == 'newest' %}selected{% endif %}>Terbaru</option>
-                        <option value="oldest" {% if sort == 'oldest' %}selected{% endif %}>Terlama</option>
+                        <option value="newest" {% if sort == 'newest' %}selected{% endif %}>
+                            Terbaru
+                        </option>
+                        <option value="oldest" {% if sort == 'oldest' %}selected{% endif %}>
+                            Terlama
+                        </option>
                     </select>
                 </div>
 
             </div>
 
-            <div style="margin-top: 16px;">
+            <div class="filter-actions">
                 <button type="submit">Terapkan Filter</button>
                 <a href="/articles" class="reset-button">Reset</a>
             </div>
@@ -413,6 +186,4 @@
     </div>
 
 </div>
-
-</body>
-</html>
+{% endblock %}

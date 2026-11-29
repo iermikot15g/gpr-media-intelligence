@@ -1,3 +1,4 @@
+
 from datetime import datetime
 
 from sqlalchemy import (
@@ -9,11 +10,38 @@ from sqlalchemy import (
     String,
     Text,
     Index,
+    Table,
 )
 from sqlalchemy.orm import relationship
 
 from app.database import Base
 
+
+# =========================================================
+# Tabel penghubung topik monitoring dengan sumber media
+# =========================================================
+
+monitoring_topic_sources = Table(
+    "monitoring_topic_sources",
+    Base.metadata,
+    Column(
+        "topic_id",
+        Integer,
+        ForeignKey("monitoring_topics.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column(
+        "source_id",
+        Integer,
+        ForeignKey("media_sources.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+)
+
+
+# =========================================================
+# MEDIA SOURCE
+# =========================================================
 
 class MediaSource(Base):
     __tablename__ = "media_sources"
@@ -22,6 +50,7 @@ class MediaSource(Base):
     name = Column(String(150), nullable=False)
     base_url = Column(String(500), unique=True, index=True, nullable=False)
     description = Column(Text, nullable=True)
+
     # Sumber baru harus menunggu validasi dan persetujuan aktivasi manual.
     is_active = Column(Boolean, default=False, nullable=False)
 
@@ -42,6 +71,16 @@ class MediaSource(Base):
         back_populates="source",
     )
 
+    monitoring_topics = relationship(
+        "MonitoringTopic",
+        secondary=monitoring_topic_sources,
+        back_populates="sources",
+    )
+
+
+# =========================================================
+# NEWS ARTICLE
+# =========================================================
 
 class NewsArticle(Base):
     __tablename__ = "news_articles"
@@ -86,6 +125,10 @@ class NewsArticle(Base):
     )
 
 
+# =========================================================
+# COLLECTION RUN
+# =========================================================
+
 class CollectionRun(Base):
     __tablename__ = "collection_runs"
 
@@ -107,16 +150,22 @@ class CollectionRun(Base):
     error_message = Column(Text, nullable=True)
 
 
+# =========================================================
+# SOURCE VALIDATION RUN
+# =========================================================
+
 class SourceValidationRun(Base):
     __tablename__ = "source_validation_runs"
 
     id = Column(Integer, primary_key=True, index=True)
+
     source_id = Column(
         Integer,
         ForeignKey("media_sources.id"),
         nullable=False,
         index=True,
     )
+
     started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     finished_at = Column(DateTime, nullable=True)
     status = Column(String(30), default="running", nullable=False)
@@ -125,3 +174,35 @@ class SourceValidationRun(Base):
     error_message = Column(Text, nullable=True)
 
     source = relationship("MediaSource")
+
+
+# =========================================================
+# MONITORING TOPIC
+# =========================================================
+
+class MonitoringTopic(Base):
+    __tablename__ = "monitoring_topics"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    name = Column(String(200), nullable=False, index=True)
+    description = Column(Text, nullable=True)
+
+    # Disimpan sebagai JSON string, contoh: ["banjir", "bencana alam"]
+    keywords = Column(Text, nullable=False, default="[]")
+
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(
+        DateTime,
+        default=datetime.utcnow,
+        onupdate=datetime.utcnow,
+        nullable=False,
+    )
+
+    sources = relationship(
+        "MediaSource",
+        secondary=monitoring_topic_sources,
+        back_populates="monitoring_topics",
+    )

@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}GPR Media Intelligence{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='css/base.css') }}">
+    {% block page_css %}{% endblock %}
+</head>
+<body>
+    <header class="site-header">
+        <div class="header-inner">
+            <div class="brand">
+                <h1>GPR Media Intelligence</h1>
+                <p>Arsip dan Pemantauan Pemberitaan Media</p>
+            </div>
+            <nav class="site-nav" aria-label="Navigasi utama">
+                <a
+                    href="/"
+                    {% if request.url.path == "/" %}
+                        class="active"
+                        aria-current="page"
+                    {% endif %}
+                >
+                    Dashboard
+                </a>
+
+                <a
+                    href="/sources"
+                    {% if request.url.path.startswith("/sources") %}
+                        class="active"
+                        aria-current="page"
+                    {% endif %}
+                >
+                    Media
+                </a>
+
+                <a
+                    href="/collection"
+                    {% if request.url.path.startswith("/collection") %}
+                        class="active"
+                        aria-current="page"
+                    {% endif %}
+                >
+                    Pengumpulan Berita
+                </a>
+
+                <a
+                    href="/articles"
+                    {% if request.url.path.startswith("/articles") %}
+                        class="active"
+                        aria-current="page"
+                    {% endif %}
+                >
+                    Arsip Berita
+                </a>
+
+                <a
+                    href="/monitoring/topics"
+                    {% if request.url.path.startswith("/monitoring/topics") %}
+                        class="active"
+                        aria-current="page"
+                    {% endif %}
+                >
+                    Monitoring Topics
+                </a>
+                <a
+                    href="/analysis"
+                    {% if request.url.path.startswith("/analysis") %}
+                        class="active"
+                        aria-current="page"
+                    {% endif %}
+                >
+                    Analisis
+                </a>
+                                <a
+                    href="/reports"
+                    {% if request.url.path.startswith("/reports") %}
+                        class="active"
+                        aria-current="page"
+                    {% endif %}
+                >
+                    Laporan
+                </a>
+            </nav>
+        </div>
+    </header>
+    <main class="site-main">
+        {% block content %}{% endblock %}
+    </main>
+    {% block page_scripts %}{% endblock %}
+</body>
+</html>

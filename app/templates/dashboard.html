@@ -1,0 +1,152 @@
+{% extends "base.html" %}
+
+{% block title %}Dashboard | GPR Media Intelligence{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="{{ url_for('static', path='css/dashboard.css') }}">
+{% endblock %}
+
+{% block content %}
+<section class="dashboard-page">
+    <div class="dashboard-heading">
+        <div>
+            <p class="eyebrow">PUSAT INFORMASI PEMBERITAAN</p>
+            <h2>Dashboard</h2>
+            <p class="dashboard-subtitle">Ringkasan arsip berita dan hasil pemantauan media.</p>
+        </div>
+        <form class="period-filter" method="get" action="/">
+            <label for="period">Periode tren</label>
+            <select id="period" name="period" onchange="this.form.submit()">
+                <option value="7" {% if period == 7 %}selected{% endif %}>7 hari terakhir</option>
+                <option value="30" {% if period == 30 %}selected{% endif %}>30 hari terakhir</option>
+                <option value="90" {% if period == 90 %}selected{% endif %}>90 hari terakhir</option>
+            </select>
+        </form>
+    </div>
+
+    <div class="dashboard-stats">
+        <a class="stat-card" href="/articles">
+            <span class="stat-icon">▤</span>
+            <span class="stat-label">Total artikel arsip</span>
+            <strong>{{ "{:,}".format(total_articles).replace(",", ".") }}</strong>
+            <span class="stat-foot">Lihat seluruh arsip <span aria-hidden="true">→</span></span>
+        </a>
+        <a class="stat-card" href="/sources">
+            <span class="stat-icon">◉</span>
+            <span class="stat-label">Media terdaftar</span>
+            <strong>{{ total_sources }}</strong>
+            <span class="stat-foot">{{ active_sources }} media aktif · {{ total_sources - active_sources }} nonaktif</span>
+        </a>
+        <a class="stat-card" href="/monitoring/topics">
+            <span class="stat-icon">⌖</span>
+            <span class="stat-label">Topik pemantauan aktif</span>
+            <strong>{{ active_topics_count }}</strong>
+            <span class="stat-foot">Lihat Monitoring Topics <span aria-hidden="true">→</span></span>
+        </a>
+        <a class="stat-card" href="/monitoring/topics">
+            <span class="stat-icon">◎</span>
+            <span class="stat-label">Kecocokan artikel-topik</span>
+            <strong>{{ "{:,}".format(total_topic_matches).replace(",", ".") }}</strong>
+            <span class="stat-foot">Akumulasi kecocokan pada topik aktif</span>
+        </a>
+    </div>
+
+    <div class="dashboard-grid dashboard-grid-main">
+        <section class="panel trend-panel">
+            <div class="panel-heading">
+                <div>
+                    <h3>Tren pemberitaan</h3>
+                    <p>Jumlah artikel menurut tanggal publikasi</p>
+                </div>
+                <span class="panel-tag">{{ period }} hari</span>
+            </div>
+            {% if trend %}
+            <div class="trend-chart" role="img" aria-label="Grafik batang jumlah artikel per tanggal publikasi">
+                {% for item in trend %}
+                <div class="trend-column" title="{{ item.date }}: {{ item.count }} artikel">
+                    <strong>{{ item.count }}</strong>
+                    <div class="trend-bar-wrap"><span style="height: {{ item.bar_width }}%"></span></div>
+                    <small>{{ item.date[8:10] }}/{{ item.date[5:7] }}</small>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="empty-state">Belum ada artikel dengan tanggal publikasi pada periode ini.</div>
+            {% endif %}
+        </section>
+
+        <section class="panel priority-panel">
+            <div class="panel-heading">
+                <div>
+                    <h3>Prioritas relevansi</h3>
+                    <p>Akumulasi hasil pencocokan topik aktif</p>
+                </div>
+            </div>
+            {% set priority_total = priority_counts.high + priority_counts.medium + priority_counts.review %}
+            <div class="priority-total"><strong>{{ priority_total }}</strong><span>kecocokan</span></div>
+            {% for key, label in [('high', 'Prioritas tinggi'), ('medium', 'Prioritas sedang'), ('review', 'Perlu ditinjau')] %}
+            <div class="priority-row">
+                <div class="priority-row-label"><span>{{ label }}</span><strong>{{ priority_counts[key] }}</strong></div>
+                <div class="meter"><span class="meter-{{ key }}" style="width: {{ (priority_counts[key] / priority_total * 100) if priority_total else 0 }}%"></span></div>
+            </div>
+            {% endfor %}
+            <p class="panel-note">Skor relevansi bersifat heuristik dan perlu ditafsirkan bersama konteks artikel.</p>
+        </section>
+    </div>
+
+    <div class="dashboard-grid dashboard-grid-secondary">
+        <section class="panel">
+            <div class="panel-heading">
+                <div><h3>Distribusi artikel per media</h3><p>Delapan media dengan jumlah artikel terbanyak</p></div>
+                <a href="/sources">Kelola media</a>
+            </div>
+            {% if source_distribution %}
+                {% for item in source_distribution %}
+                <div class="distribution-row">
+                    <div class="distribution-label"><span>{{ item.name }}</span><strong>{{ item.count }}</strong></div>
+                    <div class="meter"><span style="width: {{ item.bar_width }}%"></span></div>
+                </div>
+                {% endfor %}
+            {% else %}
+                <div class="empty-state">Belum ada sumber media terdaftar.</div>
+            {% endif %}
+        </section>
+
+        <section class="panel">
+            <div class="panel-heading">
+                <div><h3>Topik pemantauan</h3><p>Jumlah artikel yang cocok pada setiap topik aktif</p></div>
+                <a href="/monitoring/topics">Lihat semua</a>
+            </div>
+            {% if topic_summaries %}
+                {% for item in topic_summaries %}
+                <a class="topic-row" href="/monitoring/topics/{{ item.topic.id }}/results">
+                    <span><strong>{{ item.topic.name }}</strong><small>{{ item.topic.description or 'Tidak ada deskripsi' }}</small></span>
+                    <b>{{ item.match_count }} <small>artikel</small></b>
+                </a>
+                {% endfor %}
+            {% else %}
+                <div class="empty-state">Belum ada topik pemantauan yang aktif.</div>
+            {% endif %}
+        </section>
+    </div>
+
+    <section class="panel recent-panel">
+        <div class="panel-heading">
+            <div><h3>Artikel terakhir dikoleksi</h3><p>Lima artikel berdasarkan waktu pengumpulan</p></div>
+            <a href="/articles">Buka arsip berita</a>
+        </div>
+        {% if recent_articles %}
+        <div class="recent-list">
+            {% for article in recent_articles %}
+            <a class="recent-item" href="/articles/{{ article.id }}">
+                <span class="recent-title">{{ article.title }}</span>
+                <span class="recent-meta">{{ article.source.name if article.source else 'Media tidak diketahui' }} · {{ article.collected_at.strftime('%d-%m-%Y %H:%M') if article.collected_at else '-' }}</span>
+            </a>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state">Belum ada artikel di dalam arsip.</div>
+        {% endif %}
+    </section>
+</section>
+{% endblock %}

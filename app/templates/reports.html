@@ -1,0 +1,435 @@
+﻿{% extends "base.html" %}
+
+{% block title %}Report Builder - GPR Media Intelligence{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="{{ url_for('static', path='css/analysis.css') }}">
+{% endblock %}
+
+{% block content %}
+<div class="analysis-page">
+
+    <div class="analysis-heading">
+        <div>
+            <h2>Report Builder</h2>
+            <p>Susun laporan pemberitaan periodik atau berbasis topik monitoring.</p>
+        </div>
+    </div>
+
+    {% if error_message %}
+    <div class="analysis-alert">{{ error_message }}</div>
+    {% endif %}
+
+    <section class="analysis-panel">
+        <h3>Konfigurasi Laporan</h3>
+
+        <form method="get" action="/reports" class="analysis-filter">
+            <input type="hidden" name="generate" value="1">
+
+            <div class="filter-field">
+                <label for="report_type">Jenis Laporan</label>
+                <select id="report_type" name="report_type" required>
+                    <option value="periodic"
+                        {% if selected_report_type == "periodic" %}selected{% endif %}>
+                        Laporan Periodik
+                    </option>
+                    <option value="topic"
+                        {% if selected_report_type == "topic" %}selected{% endif %}>
+                        Laporan Berbasis Topik
+                    </option>
+                </select>
+            </div>
+
+            <div class="filter-field">
+                <label for="date_from">Tanggal Awal</label>
+                <input type="date" id="date_from" name="date_from"
+                    value="{{ selected_from }}" required>
+            </div>
+
+            <div class="filter-field">
+                <label for="date_to">Tanggal Akhir</label>
+                <input type="date" id="date_to" name="date_to"
+                    value="{{ selected_to }}" required>
+            </div>
+
+            <div class="filter-field">
+                <label for="source_id">Media</label>
+                <select id="source_id" name="source_id">
+                    <option value="">Semua Media</option>
+                    {% for source in sources %}
+                    <option value="{{ source.id }}"
+                        {% if selected_source_id == source.id %}selected{% endif %}>
+                        {{ source.name }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="filter-field">
+                <label for="topic_id">Topik Monitoring</label>
+                <select id="topic_id" name="topic_id">
+                    <option value="">Pilih Topik</option>
+                    {% for topic in topics %}
+                    <option value="{{ topic.id }}"
+                        {% if selected_topic_id == topic.id %}selected{% endif %}>
+                        {{ topic.name }}
+                    </option>
+                    {% endfor %}
+                </select>
+                <span class="summary-description">
+                    Wajib dipilih untuk laporan berbasis topik.
+                </span>
+            </div>
+
+            <div class="filter-actions">
+                <button type="submit">Buat Preview Laporan</button>
+                <a href="/reports" class="reset-filter">Reset</a>
+            </div>
+        </form>
+    </section>
+
+    {% if report_result %}
+    {% set volume = report_result.volume %}
+    {% set media = report_result.media %}
+    {% set topics_result = report_result.topics %}
+    {% set priority = report_result.priority %}
+
+    <div class="analysis-period">
+        <strong>{{ report_result.metadata.title }}</strong>
+        <br>
+        Periode: {{ report_result.metadata.date_from }}
+        sampai {{ report_result.metadata.date_to }}
+    </div>
+
+    <div class="filter-actions report-export-actions">
+        <a class="report-export-link"
+           href="/reports/export/pdf?report_type={{ selected_report_type }}&date_from={{ selected_from }}&date_to={{ selected_to }}{% if selected_source_id %}&source_id={{ selected_source_id }}{% endif %}{% if selected_topic_id %}&topic_id={{ selected_topic_id }}{% endif %}">
+            Unduh PDF
+        </a>
+
+        <a class="report-export-link"
+           href="/reports/export/excel?report_type={{ selected_report_type }}&date_from={{ selected_from }}&date_to={{ selected_to }}{% if selected_source_id %}&source_id={{ selected_source_id }}{% endif %}{% if selected_topic_id %}&topic_id={{ selected_topic_id }}{% endif %}">
+            Unduh Excel
+        </a>
+    </div>
+
+    <section class="summary-grid">
+        <div class="summary-card">
+            <span class="summary-label">Total Artikel</span>
+            <strong class="summary-value">{{ volume.summary.total_articles }}</strong>
+            <span class="summary-description">Artikel pada periode laporan</span>
+        </div>
+
+        <div class="summary-card">
+            <span class="summary-label">Tanpa Tanggal</span>
+            <strong class="summary-value">{{ volume.summary.undated_articles }}</strong>
+            <span class="summary-description">Artikel tanpa tanggal publikasi</span>
+        </div>
+
+        <div class="summary-card">
+            <span class="summary-label">Artikel Prioritas</span>
+            <strong class="summary-value">{{ priority.summary.total_articles }}</strong>
+            <span class="summary-description">Artikel unik hasil monitoring</span>
+        </div>
+
+        <div class="summary-card">
+            <span class="summary-label">Media Terpantau</span>
+            <strong class="summary-value">{{ media.summary.total_media }}</strong>
+            <span class="summary-description">Media dengan artikel pada periode</span>
+        </div>
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Ringkasan Volume Pemberitaan</h3>
+
+        <div class="report-summary-grid">
+            <div>
+                <span class="summary-label">Periode Sebelumnya</span>
+                <strong>{{ volume.summary.previous_period_articles }}</strong>
+            </div>
+            <div>
+                <span class="summary-label">Perubahan</span>
+                <strong>
+                    {% if volume.summary.change_percentage is not none %}
+                        {% if volume.summary.change_percentage > 0 %}+{% endif %}
+                        {{ volume.summary.change_percentage }}%
+                    {% else %}
+                        -
+                    {% endif %}
+                </strong>
+            </div>
+        </div>
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Tren Volume Harian</h3>
+
+        {% if volume.daily_trend %}
+        {% set max_volume = volume.daily_trend | map(attribute="count") | max %}
+        <div class="daily-chart">
+            {% for item in volume.daily_trend %}
+            <div class="daily-chart-item">
+                <div class="daily-bar-area">
+                    <span class="daily-count">{{ item.count }}</span>
+                    <div class="daily-bar {% if item.count == 0 %}empty{% endif %}"
+                        style="height: {{ (item.count / max_volume * 100) if max_volume > 0 else 0 }}%;"
+                        title="{{ item.date }}: {{ item.count }} artikel">
+                    </div>
+                </div>
+                <span class="daily-date">{{ item.date[8:10] }}/{{ item.date[5:7] }}</span>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state">Tidak tersedia data tren harian.</div>
+        {% endif %}
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Distribusi dan Kontribusi Media</h3>
+
+        {% if media.ranking %}
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Peringkat</th>
+                        <th>Media</th>
+                        <th>Artikel</th>
+                        <th>Kontribusi</th>
+                        <th>Sebelumnya</th>
+                        <th>Perubahan</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in media.ranking %}
+                    <tr>
+                        <td>{{ item.rank }}</td>
+                        <td>{{ item.source_name }}</td>
+                        <td>{{ item.article_count }}</td>
+                        <td>
+                            <div class="media-contribution">
+                                <span>{{ item.percentage }}%</span>
+                                <div class="source-progress">
+                                    <div class="source-progress-bar"
+                                        style="width:{{ item.percentage }}%"></div>
+                                </div>
+                            </div>
+                        </td>
+                        <td>{{ item.previous_period_articles }}</td>
+                        <td>
+                            {% if item.change_percentage is not none %}
+                                {% if item.change_percentage > 0 %}+{% endif %}
+                                {{ item.change_percentage }}%
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="empty-state">Tidak tersedia data media.</div>
+        {% endif %}
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Distribusi Topik Monitoring</h3>
+
+        {% if topics_result.ranking %}
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Peringkat</th>
+                        <th>Topik</th>
+                        <th>Kecocokan</th>
+                        <th>Kontribusi</th>
+                        <th>Sebelumnya</th>
+                        <th>Perubahan</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in topics_result.ranking %}
+                    <tr>
+                        <td>{{ item.rank }}</td>
+                        <td>{{ item.topic_name }}</td>
+                        <td>{{ item.article_count }}</td>
+                        <td>{{ item.percentage }}%</td>
+                        <td>{{ item.previous_period_articles }}</td>
+                        <td>
+                            {% if item.change_percentage is not none %}
+                                {% if item.change_percentage > 0 %}+{% endif %}
+                                {{ item.change_percentage }}%
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        <p class="summary-description">
+            Total kecocokan: {{ topics_result.summary.total_matches }}.
+            Artikel dapat cocok dengan lebih dari satu topik.
+            Artikel unik: {{ topics_result.summary.unique_articles }}.
+        </p>
+        {% else %}
+        <div class="empty-state">Tidak tersedia data topik.</div>
+        {% endif %}
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Distribusi Prioritas</h3>
+
+        {% if priority.priority_distribution %}
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Prioritas</th>
+                        <th>Jumlah</th>
+                        <th>Kontribusi</th>
+                        <th>Sebelumnya</th>
+                        <th>Perubahan</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in priority.priority_distribution %}
+                    <tr>
+                        <td>
+                            {% if item.level == "high" %}
+                                Tinggi
+                            {% elif item.level == "medium" %}
+                                Sedang
+                            {% else %}
+                                Perlu Ditinjau
+                            {% endif %}
+                        </td>
+                        <td>{{ item.count }}</td>
+                        <td>{{ item.percentage }}%</td>
+                        <td>{{ item.previous_period_articles }}</td>
+                        <td>
+                            {% if item.change_percentage is not none %}
+                                {% if item.change_percentage > 0 %}+{% endif %}
+                                {{ item.change_percentage }}%
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="empty-state">Tidak tersedia data prioritas.</div>
+        {% endif %}
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Tren Harian Prioritas</h3>
+
+        {% if priority.daily_trend %}
+        {% set max_priority = priority.daily_trend | map(attribute="total") | max %}
+        <div class="daily-chart">
+            {% for item in priority.daily_trend %}
+            <div class="daily-chart-item">
+                <div class="daily-bar-area">
+                    <span class="daily-count">{{ item.total }}</span>
+                    <div class="daily-bar {% if item.total == 0 %}empty{% endif %}"
+                        style="height:{{ (item.total / max_priority * 100) if max_priority > 0 else 0 }}%;">
+                    </div>
+                </div>
+                <span class="daily-date">{{ item.date[8:10] }}/{{ item.date[5:7] }}</span>
+                <div class="priority-daily-detail">
+                    <span>T: {{ item.high }}</span>
+                    <span>S: {{ item.medium }}</span>
+                    <span>R: {{ item.review }}</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        <div class="priority-legend">
+            <span>T = Tinggi</span>
+            <span>S = Sedang</span>
+            <span>R = Perlu Ditinjau</span>
+        </div>
+        {% else %}
+        <div class="empty-state">Tidak tersedia tren prioritas.</div>
+        {% endif %}
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Daftar Artikel Prioritas</h3>
+
+        {% if priority.articles %}
+        <div class="table-wrapper">
+            <table>
+                <thead>
+                    <tr>
+                        <th>No.</th>
+                        <th>Artikel</th>
+                        <th>Media</th>
+                        <th>Tanggal</th>
+                        <th>Prioritas</th>
+                        <th>Skor</th>
+                        <th>Topik</th>
+                        <th>Kata Kunci</th>
+                        <th>Alasan</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in priority.articles %}
+                    {% set article = item.article %}
+                    {% set source = item.source or article.source %}
+                    <tr>
+                        <td>{{ loop.index }}</td>
+                        <td>
+                            <a href="{{ article.url }}" target="_blank"
+                               rel="noopener noreferrer">
+                                {{ article.title }}
+                            </a>
+                        </td>
+                        <td>{{ source.name if source else "-" }}</td>
+                        <td>
+                            {{ article.published_at.strftime('%d-%m-%Y')
+                               if article.published_at else "-" }}
+                        </td>
+                        <td>
+                            {% if item.relevance_level == "high" %}
+                                Tinggi
+                            {% elif item.relevance_level == "medium" %}
+                                Sedang
+                            {% else %}
+                                Perlu Ditinjau
+                            {% endif %}
+                        </td>
+                        <td>{{ item.relevance_score }}</td>
+                        <td>{{ item.topic_names | join(", ") }}</td>
+                        <td>{{ item.matched_keywords | join(", ") }}</td>
+                        <td>{{ item.relevance_reasons | join("; ") }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <div class="empty-state">Tidak ada artikel prioritas pada periode ini.</div>
+        {% endif %}
+    </section>
+
+    <section class="analysis-panel">
+        <h3>Informasi Laporan</h3>
+        <p>Dibuat pada: {{ report_result.metadata.generated_at }}</p>
+        <p>Jenis: {{ report_result.metadata.report_type }}</p>
+        <p>Laporan ini disusun berdasarkan arsip berita dan hasil analisis monitoring.</p>
+    </section>
+
+    {% endif %}
+</div>
+{% endblock %}
