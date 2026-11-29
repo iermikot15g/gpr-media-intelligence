@@ -1,11 +1,11 @@
-
-from datetime import date, datetime, timezone
+﻿from datetime import date, datetime, timezone
 
 from app.analysis.media import analyze_media
 from app.analysis.priority import analyze_priority
 from app.analysis.topics import analyze_topics
 from app.analysis.volume import analyze_volume
 from app.reports.filters import validate_report_filters
+from app.reports.insights import generate_insights
 
 
 def build_report(
@@ -92,7 +92,7 @@ def build_report(
         else "Laporan Periodik Pemberitaan"
     )
 
-    return {
+    report = {
         "metadata": {
             "report_type": filters.report_type,
             "title": report_title,
@@ -114,3 +114,7 @@ def build_report(
         "topics": topic_result,
         "priority": priority_result,
     }
+
+    report["insights"] = generate_insights(report)
+
+    return report

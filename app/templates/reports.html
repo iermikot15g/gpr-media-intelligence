@@ -161,6 +161,34 @@
         </div>
     </section>
 
+    <!-- Insight dan Rekomendasi Otomatis -->
+    <section class="analysis-panel">
+        <h3>Insight &amp; Rekomendasi Otomatis</h3>
+
+        {% if report_result.insights %}
+        <div class="report-insights">
+            {% for insight in report_result.insights %}
+            <div class="report-insight-item">
+                <h4>{{ insight.title }}</h4>
+
+                <p>{{ insight.description }}</p>
+
+                {% if insight.recommendation %}
+                <div class="report-insight-recommendation">
+                    <strong>Rekomendasi:</strong>
+                    <p>{{ insight.recommendation }}</p>
+                </div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty-state">
+            Tidak tersedia insight otomatis untuk laporan ini.
+        </div>
+        {% endif %}
+    </section>
+
     <section class="analysis-panel">
         <h3>Tren Volume Harian</h3>
 

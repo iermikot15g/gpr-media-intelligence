@@ -33,6 +33,7 @@ def generate_excel(report):
         "Topik": wb.create_sheet("Topik"),
         "Prioritas": wb.create_sheet("Prioritas"),
         "Artikel": wb.create_sheet("Artikel"),
+        "Insight": wb.create_sheet("Insight"),
     }
 
     metadata = report["metadata"]
@@ -143,6 +144,25 @@ def generate_excel(report):
             ", ".join(item.get("relevance_reasons") or []),
         ])
 
+    # Sheet insight dan rekomendasi
+    ws = sheets["Insight"]
+    ws.append([
+        "No.",
+        "Kategori",
+        "Judul Insight",
+        "Analisis",
+        "Rekomendasi",
+    ])
+
+    for index, insight in enumerate(report.get("insights", []), start=1):
+        ws.append([
+            index,
+            _safe(insight.get("category")),
+            _safe(insight.get("title")),
+            _safe(insight.get("description")),
+            _safe(insight.get("recommendation")),
+        ])
+
     # Format seluruh worksheet
     header_fill = PatternFill(
         fill_type="solid",
@@ -207,8 +227,16 @@ def generate_excel(report):
                 55,
             )
 
+    # Lebar kolom khusus sheet insight
+    insight_sheet = sheets["Insight"]
+    insight_sheet.column_dimensions["A"].width = 8
+    insight_sheet.column_dimensions["B"].width = 18
+    insight_sheet.column_dimensions["C"].width = 30
+    insight_sheet.column_dimensions["D"].width = 65
+    insight_sheet.column_dimensions["E"].width = 65
+
     # Tambahkan filter pada tabel data
-    for sheet_name in ["Media", "Topik", "Prioritas", "Artikel"]:
+    for sheet_name in ["Media", "Topik", "Prioritas", "Artikel", "Insight"]:
         sheet = sheets[sheet_name]
         if sheet.max_row >= 2:
             sheet.auto_filter.ref = sheet.dimensions

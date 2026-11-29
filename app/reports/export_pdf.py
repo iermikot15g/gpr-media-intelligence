@@ -91,11 +91,38 @@ def generate_pdf(report):
         spaceAfter=4,
     )
 
+    insight_title_style = ParagraphStyle(
+        "ReportInsightTitle",
+        parent=styles["Heading3"],
+        fontName="Helvetica-Bold",
+        fontSize=9.5,
+        leading=12,
+        textColor=colors.HexColor("#172554"),
+        spaceAfter=3,
+    )
+
     body_style = ParagraphStyle(
         "ReportBody",
         parent=styles["BodyText"],
         fontSize=9,
         leading=12,
+    )
+
+    insight_body_style = ParagraphStyle(
+        "ReportInsightBody",
+        parent=body_style,
+        fontSize=8.5,
+        leading=11,
+        spaceAfter=4,
+    )
+
+    recommendation_style = ParagraphStyle(
+        "ReportRecommendation",
+        parent=body_style,
+        fontSize=8,
+        leading=10.5,
+        leftIndent=8,
+        spaceAfter=5,
     )
 
     small_style = ParagraphStyle(
@@ -139,6 +166,44 @@ def generate_pdf(report):
         ["Perlu ditinjau", str(priority["summary"].get("review", 0))],
     ]
     story.append(_table(summary_data, [65 * mm, 40 * mm]))
+
+    # Insight dan rekomendasi otomatis
+    insights = report.get("insights", [])
+
+    story.append(Paragraph(
+        "Insight dan Rekomendasi Otomatis",
+        heading_style,
+    ))
+
+    if insights:
+        for insight in insights:
+            insight_content = [
+                Paragraph(
+                    _safe(insight.get("title")),
+                    insight_title_style,
+                ),
+                Paragraph(
+                    _safe(insight.get("description")),
+                    insight_body_style,
+                ),
+            ]
+
+            recommendation = insight.get("recommendation")
+            if recommendation:
+                insight_content.append(
+                    Paragraph(
+                        "<b>Rekomendasi:</b> %s" % _safe(recommendation),
+                        recommendation_style,
+                    )
+                )
+
+            story.append(KeepTogether(insight_content))
+            story.append(Spacer(1, 3))
+    else:
+        story.append(Paragraph(
+            "Tidak tersedia insight otomatis untuk laporan ini.",
+            body_style,
+        ))
 
     story.append(Paragraph("Volume Pemberitaan", heading_style))
     volume_data = [

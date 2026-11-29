@@ -586,3 +586,36 @@
         width: 100%;
     }
 }
+/* Report Builder - Automatic Insights */
+
+.report-insights {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.report-insight-item {
+    padding: 16px;
+    border: 1px solid var(--border-color, #ddd);
+    border-radius: 10px;
+}
+
+.report-insight-item h4 {
+    margin: 0 0 10px;
+}
+
+.report-insight-item > p {
+    margin: 0;
+    line-height: 1.7;
+}
+
+.report-insight-recommendation {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-color, #ddd);
+}
+
+.report-insight-recommendation p {
+    margin: 6px 0 0;
+    line-height: 1.7;
+}
