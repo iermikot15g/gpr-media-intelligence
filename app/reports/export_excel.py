@@ -34,6 +34,7 @@ def generate_excel(report):
         "Prioritas": wb.create_sheet("Prioritas"),
         "Artikel": wb.create_sheet("Artikel"),
         "Insight": wb.create_sheet("Insight"),
+        "Eksekutif": wb.create_sheet("Eksekutif"),
     }
 
     metadata = report["metadata"]
@@ -59,6 +60,57 @@ def generate_excel(report):
     ws.append(["Perlu ditinjau", priority["summary"].get("review", 0)])
     ws.append(["Periode sebelumnya", volume["summary"].get("previous_period_articles", 0)])
     ws.append(["Perubahan volume (%)", volume["summary"].get("change_percentage")])
+
+    # Executive Summary pada sheet Ringkasan
+    executive = report.get("executive_summary") or {}
+    executive_start_row = ws.max_row + 2
+
+    ws.append([])
+    ws.append(["RINGKASAN EKSEKUTIF"])
+
+    if executive:
+        ws.append(["Headline", _safe(executive.get("headline"))])
+        ws.append(["Ikhtisar", _safe(executive.get("overview"))])
+        ws.append([
+            "Tren Volume",
+            _safe(executive.get("volume_trend_label")),
+        ])
+        ws.append([
+            "Penilaian Volume",
+            _safe(executive.get("volume_assessment")),
+        ])
+
+        ws.append(["TEMUAN UTAMA"])
+
+        for finding in executive.get("key_findings", []):
+            category = finding.get("category") or "-"
+            title = finding.get("title") or "-"
+            description = finding.get("description") or "-"
+
+            ws.append([
+                "%s - %s" % (category, title),
+                description,
+            ])
+
+        attention = executive.get("strategic_attention") or []
+        if attention:
+            ws.append(["AREA PERHATIAN STRATEGIS"])
+            for item in attention:
+                ws.append(["Perhatian", item])
+
+        ws.append([
+            "Kesimpulan Eksekutif",
+            _safe(executive.get("overall_assessment")),
+        ])
+        ws.append([
+            "Catatan Ruang Lingkup",
+            _safe(executive.get("scope_note")),
+        ])
+    else:
+        ws.append([
+            "Keterangan",
+            "Ringkasan eksekutif tidak tersedia.",
+        ])
 
     ws = sheets["Volume"]
     ws.append(["Tanggal", "Jumlah Artikel"])
@@ -162,6 +214,60 @@ def generate_excel(report):
             _safe(insight.get("description")),
             _safe(insight.get("recommendation")),
         ])
+    
+    # Sheet ringkasan eksekutif
+    ws = sheets["Eksekutif"]
+    executive = report.get("executive_summary") or {}
+
+    ws.append(["RINGKASAN EKSEKUTIF"])
+    ws.append(["Komponen", "Uraian"])
+
+    ws.append([
+        "Headline",
+        _safe(executive.get("headline")),
+    ])
+    ws.append([
+        "Gambaran Umum",
+        _safe(executive.get("overview")),
+    ])
+    ws.append([
+        "Tren Volume",
+        _safe(executive.get("volume_trend_label")),
+    ])
+    ws.append([
+        "Penilaian Dinamika Pemberitaan",
+        _safe(executive.get("volume_assessment")),
+    ])
+
+    for index, finding in enumerate(
+        executive.get("key_findings") or [],
+        start=1,
+    ):
+        ws.append([
+            "Temuan Utama %s - %s" % (
+                index,
+                finding.get("title", "-"),
+            ),
+            _safe(finding.get("description")),
+        ])
+
+    for index, item in enumerate(
+        executive.get("strategic_attention") or [],
+        start=1,
+    ):
+        ws.append([
+            "Perhatian Strategis %s" % index,
+            _safe(item),
+        ])
+
+    ws.append([
+        "Kesimpulan Eksekutif",
+        _safe(executive.get("overall_assessment")),
+    ])
+    ws.append([
+        "Catatan Ruang Lingkup",
+        _safe(executive.get("scope_note")),
+    ])
 
     # Format seluruh worksheet
     header_fill = PatternFill(
@@ -227,6 +333,41 @@ def generate_excel(report):
                 55,
             )
 
+    # Format tambahan untuk bagian Executive Summary
+    summary_sheet = sheets["Ringkasan"]
+    summary_sheet.column_dimensions["A"].width = 30
+    summary_sheet.column_dimensions["B"].width = 90
+
+    section_fill = PatternFill(
+        fill_type="solid",
+        fgColor="DBEAFE",
+    )
+    section_font = Font(
+        bold=True,
+        color="172554",
+    )
+
+    for row_number in range(executive_start_row, summary_sheet.max_row + 1):
+        first_value = summary_sheet.cell(row_number, 1).value
+
+        if first_value in [
+            "RINGKASAN EKSEKUTIF",
+            "TEMUAN UTAMA",
+            "AREA PERHATIAN STRATEGIS",
+        ]:
+            for cell in summary_sheet[row_number][:2]:
+                cell.fill = section_fill
+                cell.font = section_font
+
+        summary_sheet.row_dimensions[row_number].height = 36
+
+        for column_number in (1, 2):
+            cell = summary_sheet.cell(row_number, column_number)
+            cell.alignment = Alignment(
+                vertical="top",
+                wrap_text=True,
+            )
+
     # Lebar kolom khusus sheet insight
     insight_sheet = sheets["Insight"]
     insight_sheet.column_dimensions["A"].width = 8
@@ -234,6 +375,29 @@ def generate_excel(report):
     insight_sheet.column_dimensions["C"].width = 30
     insight_sheet.column_dimensions["D"].width = 65
     insight_sheet.column_dimensions["E"].width = 65
+
+    # Format khusus sheet eksekutif
+    executive_sheet = sheets["Eksekutif"]
+    executive_sheet.column_dimensions["A"].width = 36
+    executive_sheet.column_dimensions["B"].width = 100
+    executive_sheet.freeze_panes = "A3"
+
+    executive_sheet.merge_cells("A1:B1")
+    executive_sheet["A1"].font = Font(
+        bold=True,
+        size=14,
+        color="FFFFFF",
+    )
+    executive_sheet["A1"].fill = header_fill
+    executive_sheet["A1"].alignment = Alignment(
+        vertical="center",
+        horizontal="left",
+    )
+    executive_sheet.row_dimensions[1].height = 25
+
+    for cell in executive_sheet[2]:
+        cell.fill = header_fill
+        cell.font = header_font
 
     # Tambahkan filter pada tabel data
     for sheet_name in ["Media", "Topik", "Prioritas", "Artikel", "Insight"]:

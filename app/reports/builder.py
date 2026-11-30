@@ -6,6 +6,7 @@ from app.analysis.topics import analyze_topics
 from app.analysis.volume import analyze_volume
 from app.reports.filters import validate_report_filters
 from app.reports.insights import generate_insights
+from app.reports.executive_summary import generate_executive_summary
 
 
 def build_report(
@@ -115,6 +116,7 @@ def build_report(
         "priority": priority_result,
     }
 
+    report["executive_summary"] = generate_executive_summary(report)
     report["insights"] = generate_insights(report)
 
     return report

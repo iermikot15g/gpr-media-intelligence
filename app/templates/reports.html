@@ -139,6 +139,78 @@
         </div>
     </section>
 
+    <!-- Ringkasan Eksekutif -->
+    {% set executive = report_result.executive_summary %}
+
+    <section class="analysis-panel executive-summary-panel">
+        <div class="executive-summary-heading">
+            <div>
+                <span class="executive-summary-eyebrow">EXECUTIVE BRIEF</span>
+                <h3>Ringkasan Eksekutif</h3>
+            </div>
+
+            {% if executive %}
+            <span class="executive-trend executive-trend-{{ executive.volume_trend }}">
+                {{ executive.volume_trend_label }}
+            </span>
+            {% endif %}
+        </div>
+
+        {% if executive %}
+        <h4 class="executive-headline">{{ executive.headline }}</h4>
+
+        <p class="executive-overview">
+            {{ executive.overview }}
+        </p>
+
+        <div class="executive-assessment">
+            <span class="summary-label">Penilaian Dinamika Pemberitaan</span>
+            <p>{{ executive.volume_assessment }}</p>
+        </div>
+
+        {% if executive.key_findings %}
+        <div class="executive-findings">
+            <h4>Temuan Utama</h4>
+
+            <div class="executive-findings-grid">
+                {% for finding in executive.key_findings %}
+                <article class="executive-finding-item">
+                    <span class="executive-finding-category">
+                        {{ finding.category | replace("_", " ") | title }}
+                    </span>
+                    <h5>{{ finding.title }}</h5>
+                    <p>{{ finding.description }}</p>
+                </article>
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        {% if executive.strategic_attention %}
+        <div class="executive-attention">
+            <h4>Area yang Memerlukan Perhatian</h4>
+            <ul>
+                {% for item in executive.strategic_attention %}
+                <li>{{ item }}</li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+
+        <div class="executive-conclusion">
+            <h4>Kesimpulan Eksekutif</h4>
+            <p>{{ executive.overall_assessment }}</p>
+        </div>
+
+        <p class="executive-scope-note">
+            {{ executive.scope_note }}
+        </p>
+        {% else %}
+        <div class="empty-state">
+            Ringkasan eksekutif belum tersedia untuk laporan ini.
+        </div>
+        {% endif %}
+    </section>
     <section class="analysis-panel">
         <h3>Ringkasan Volume Pemberitaan</h3>
 
@@ -461,3 +533,4 @@
     {% endif %}
 </div>
 {% endblock %}
+

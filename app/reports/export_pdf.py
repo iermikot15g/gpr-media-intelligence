@@ -132,6 +132,42 @@ def generate_pdf(report):
         leading=9,
     )
 
+    executive_headline_style = ParagraphStyle(
+        "ExecutiveHeadline",
+        parent=heading_style,
+        fontSize=11,
+        leading=14,
+        spaceBefore=5,
+        spaceAfter=5,
+    )
+
+    executive_body_style = ParagraphStyle(
+        "ExecutiveBody",
+        parent=body_style,
+        fontSize=8.5,
+        leading=12,
+        spaceAfter=6,
+    )
+
+    executive_label_style = ParagraphStyle(
+        "ExecutiveLabel",
+        parent=body_style,
+        fontName="Helvetica-Bold",
+        fontSize=8.5,
+        leading=11,
+        spaceBefore=5,
+        spaceAfter=3,
+    )
+
+    executive_small_style = ParagraphStyle(
+        "ExecutiveSmall",
+        parent=body_style,
+        fontSize=7.5,
+        leading=10,
+        textColor=colors.HexColor("#475569"),
+        spaceBefore=5,
+    )
+
     story = []
     metadata = report["metadata"]
     volume = report["volume"]["summary"]
@@ -166,6 +202,84 @@ def generate_pdf(report):
         ["Perlu ditinjau", str(priority["summary"].get("review", 0))],
     ]
     story.append(_table(summary_data, [65 * mm, 40 * mm]))
+
+    # Narasi Executive Summary
+    executive = report.get("executive_summary") or {}
+
+    if executive:
+        headline = executive.get("headline")
+        if headline:
+            story.append(Paragraph(
+                _safe(headline),
+                executive_headline_style,
+            ))
+
+        overview = executive.get("overview")
+        if overview:
+            story.append(Paragraph(
+                _safe(overview),
+                executive_body_style,
+            ))
+
+        volume_assessment = executive.get("volume_assessment")
+        if volume_assessment:
+            story.append(Paragraph(
+                "Penilaian Dinamika Pemberitaan",
+                executive_label_style,
+            ))
+            story.append(Paragraph(
+                _safe(volume_assessment),
+                executive_body_style,
+            ))
+
+        findings = executive.get("key_findings") or []
+        if findings:
+            story.append(Paragraph(
+                "Temuan Utama",
+                executive_label_style,
+            ))
+
+            for index, finding in enumerate(findings, start=1):
+                category = _safe(finding.get("category", ""))
+                title = _safe(finding.get("title"))
+                description = _safe(finding.get("description"))
+
+                story.append(Paragraph(
+                    "<b>%s. %s</b> <font color='#64748B'>(%s)</font><br/>%s"
+                    % (index, title, category, description),
+                    executive_body_style,
+                ))
+
+        attention_items = executive.get("strategic_attention") or []
+        if attention_items:
+            story.append(Paragraph(
+                "Area Perhatian Strategis",
+                executive_label_style,
+            ))
+
+            for index, item in enumerate(attention_items, start=1):
+                story.append(Paragraph(
+                    "%s. %s" % (index, _safe(item)),
+                    executive_body_style,
+                ))
+
+        overall_assessment = executive.get("overall_assessment")
+        if overall_assessment:
+            story.append(Paragraph(
+                "Kesimpulan Eksekutif",
+                executive_label_style,
+            ))
+            story.append(Paragraph(
+                _safe(overall_assessment),
+                executive_body_style,
+            ))
+
+        scope_note = executive.get("scope_note")
+        if scope_note:
+            story.append(Paragraph(
+                _safe(scope_note),
+                executive_small_style,
+            ))
 
     # Insight dan rekomendasi otomatis
     insights = report.get("insights", [])
