@@ -2,9 +2,11 @@
 from datetime import date, datetime, timezone
 from unittest.mock import MagicMock, patch
 
+import httpx
+from sqlalchemy.exc import IntegrityError
+
 from app import collector
 
-from sqlalchemy.exc import IntegrityError
 
 def test_parse_date_converts_timezone_to_utc():
     result = collector.parse_date("2026-11-19T10:00:00+07:00")
@@ -204,9 +206,6 @@ def test_collection_final_commit_failure(mock_session_local):
 
     db.rollback.assert_called_once()
     db.close.assert_called_once()
-
-import httpx
-
 
 def test_extract_article_succeeds_after_retry():
     mock_client = MagicMock()
