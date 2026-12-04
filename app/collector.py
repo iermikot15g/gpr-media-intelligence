@@ -21,6 +21,7 @@ import trafilatura
 
 from dateutil import parser as date_parser
 from sqlalchemy import or_
+from sqlalchemy.exc import IntegrityError
 
 from app.database import SessionLocal
 from app.models import MediaSource, NewsArticle, CollectionRun
@@ -72,6 +73,65 @@ def normalize_url(url):
         "",
     ))
 
+def generate_content_hash(content):
+    """
+    Menghasilkan SHA-256 dari konten yang dinormalisasi.
+
+    Normalisasi hanya untuk identitas konten.
+    Isi artikel asli tetap disimpan tanpa perubahan.
+    """
+    normalized_content = re.sub(r"\s+", " ", content).strip()
+
+    return hashlib.sha256(
+        normalized_content.encode("utf-8")
+    ).hexdigest()
+
+def find_existing_content(db, source_id, content_hash):
+    """
+    Mencari konten identik hanya dalam sumber media yang sama.
+    """
+    return db.query(NewsArticle).filter(
+        NewsArticle.source_id == source_id,
+        NewsArticle.content_hash == content_hash,
+    ).first()
+
+def is_canonical_url_integrity_error(exc):
+    """
+    Mengidentifikasi IntegrityError akibat unique index
+    source_id + canonical_url.
+    """
+    error_message = str(exc.orig).lower()
+
+    return (
+        "ix_news_articles_source_canonical_url" in error_message
+        or (
+            "news_articles.source_id" in error_message
+            and "news_articles.canonical_url" in error_message
+            and (
+                "unique constraint" in error_message
+                or "duplicate key" in error_message
+            )
+        )
+    )
+
+def is_content_hash_integrity_error(exc):
+    """
+    Mengidentifikasi IntegrityError akibat unique index
+    source_id + content_hash.
+    """
+    error_message = str(exc.orig).lower()
+
+    return (
+        "ix_news_articles_source_content_hash" in error_message
+        or (
+            "news_articles.source_id" in error_message
+            and "news_articles.content_hash" in error_message
+            and (
+                "unique constraint" in error_message
+                or "duplicate key" in error_message
+            )
+        )
+    )
 
 def parse_date(value):
     """Mengubah tanggal dari website menjadi datetime UTC tanpa timezone."""
@@ -1064,9 +1124,24 @@ def collect_articles(date_from, date_to, source_ids=None):
 
                             content = content.strip()
 
-                            content_hash = hashlib.sha256(
-                                content.encode("utf-8")
-                            ).hexdigest()
+                            content_hash = generate_content_hash(content)
+
+                            existing_content = find_existing_content(
+                                db,
+                                source.id,
+                                content_hash,
+                            )
+
+                            if existing_content:
+                                run.duplicates_skipped += 1
+
+                                logger.info(
+                                    "Artikel dilewati: konten identik sudah tersimpan "
+                                    "| sumber=%s | url=%s",
+                                    source.name,
+                                    article_url,
+                                )
+                                continue
 
                             new_article = NewsArticle(
                                 source_id=source.id,
@@ -1110,6 +1185,34 @@ def collect_articles(date_from, date_to, source_ids=None):
                                 article_url,
                                 exc,
                             )
+
+                        except IntegrityError as exc:
+                            db.rollback()
+
+                            if (
+                                is_canonical_url_integrity_error(exc)
+                                or is_content_hash_integrity_error(exc)
+                            ):
+                                run.duplicates_skipped += 1
+
+                                logger.info(
+                                    "Konflik deduplikasi saat penyimpanan "
+                                    "| sumber=%s | url=%s",
+                                    source.name,
+                                    article_url,
+                                )
+                            else:
+                                record_failure(
+                                    source.name,
+                                    article_url,
+                                    "Integritas database",
+                                    exc,
+                                )
+
+                                logger.exception(
+                                    "IntegrityError saat menyimpan artikel %s",
+                                    article_url,
+                                )
 
                         except Exception as exc:
                             db.rollback()
@@ -1322,9 +1425,24 @@ def collect_articles(date_from, date_to, source_ids=None):
 
                         content = content.strip()
 
-                        content_hash = hashlib.sha256(
-                            content.encode("utf-8")
-                        ).hexdigest()
+                        content_hash = generate_content_hash(content)
+
+                        existing_content = find_existing_content(
+                            db,
+                            source.id,
+                            content_hash,
+                        )
+
+                        if existing_content:
+                            run.duplicates_skipped += 1
+
+                            logger.info(
+                                "Retry dilewati: konten identik sudah tersimpan "
+                                "| sumber=%s | url=%s",
+                                source.name,
+                                article_url,
+                            )
+                            continue
 
                         new_article = NewsArticle(
                             source_id=source.id,
@@ -1354,6 +1472,34 @@ def collect_articles(date_from, date_to, source_ids=None):
                             article_url,
                         )
 
+                    except IntegrityError as exc:
+                        db.rollback()
+
+                        if (
+                            is_canonical_url_integrity_error(exc)
+                            or is_content_hash_integrity_error(exc)
+                        ):
+                            run.duplicates_skipped += 1
+
+                            logger.info(
+                                "Konflik deduplikasi saat retry "
+                                "| sumber=%s | url=%s",
+                                source.name if source else retry_item["source_id"],
+                                article_url,
+                            )
+                        else:
+                            record_failure(
+                                source.name if source else f"ID sumber {retry_item['source_id']}",
+                                article_url,
+                                "Integritas database saat retry",
+                                exc,
+                            )
+
+                            logger.exception(
+                                "IntegrityError saat retry artikel %s",
+                                article_url,
+                            )
+
                     except Exception as exc:
                         db.rollback()
 
@@ -1361,6 +1507,12 @@ def collect_articles(date_from, date_to, source_ids=None):
                             source.name if source else f"ID sumber {retry_item['source_id']}",
                             article_url,
                             "Pemrosesan retry",
+                            exc,
+                        )
+
+                        logger.exception(
+                            "Retry tertunda gagal untuk %s: %s",
+                            article_url,
                             exc,
                         )
 

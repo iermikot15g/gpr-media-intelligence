@@ -92,7 +92,14 @@ class NewsArticle(Base):
             "canonical_url",
             unique=True,
         ),
+        Index(
+            "ix_news_articles_source_content_hash",
+            "source_id",
+            "content_hash",
+            unique=True,
+        ),
     )
+
 
     id = Column(Integer, primary_key=True, index=True)
 

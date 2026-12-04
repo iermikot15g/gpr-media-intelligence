@@ -4,6 +4,8 @@ from unittest.mock import MagicMock, patch
 
 from app import collector
 
+from sqlalchemy.exc import IntegrityError
+
 def test_parse_date_converts_timezone_to_utc():
     result = collector.parse_date("2026-11-19T10:00:00+07:00")
 
@@ -286,6 +288,8 @@ def _run_collection_retry_test(
     source_base_url="https://media-uji.test",
     return_sitemap_mock=False,
     return_rss_mocks=False,
+    content_query_result=None,
+    commit_side_effect=None,
 ):
     from contextlib import ExitStack
     from datetime import datetime, time as datetime_time
@@ -313,6 +317,8 @@ def _run_collection_retry_test(
     run.error_message = None
 
     db = MagicMock()
+    if commit_side_effect is not None:
+        db.commit.side_effect = commit_side_effect
 
     source_query = MagicMock()
     source_query.filter.return_value = source_query
@@ -418,19 +424,22 @@ def _run_collection_retry_test(
         stack.enter_context(
             patch("app.collector.time.sleep")
         )
-
         extract_mock = stack.enter_context(
             patch(
                 "app.collector.extract_article",
                 side_effect=extract_side_effect,
             )
         )
-
+        stack.enter_context(
+            patch(
+                "app.collector.find_existing_content",
+                return_value=content_query_result,
+            )
+        )
         result = collector.collect_articles(
             date(2026, 11, 19),
             date(2026, 11, 19),
         )
-
     if return_rss_mocks:
         return (
             result,
@@ -757,3 +766,283 @@ def test_other_source_sitemap_has_no_special_candidate_limit():
     sitemap_mock.assert_called_once()
 
     assert sitemap_mock.call_args.kwargs["max_urls"] is None
+
+
+def test_generate_content_hash_ignores_whitespace_variations():
+    content_a = "Berita ini membahas pembangunan jalan."
+    content_b = "  Berita ini membahas\n\npembangunan   jalan.  "
+
+    assert (
+        collector.generate_content_hash(content_a)
+        == collector.generate_content_hash(content_b)
+    )
+
+
+def test_generate_content_hash_detects_different_content():
+    content_a = "Berita membahas pembangunan jalan."
+    content_b = "Berita membahas pembangunan jembatan."
+
+    assert (
+        collector.generate_content_hash(content_a)
+        != collector.generate_content_hash(content_b)
+    )
+
+
+def test_generate_content_hash_returns_sha256_hex():
+    content = "Berita pembangunan daerah."
+
+    result = collector.generate_content_hash(content)
+
+    assert len(result) == 64
+    assert all(char in "0123456789abcdef" for char in result)
+
+def test_retry_skips_identical_content_from_same_source():
+    existing_article = MagicMock()
+
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            httpx.ConnectError("Koneksi awal gagal"),
+            {
+                "title": "Judul Artikel Uji",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+                "content": "Isi artikel untuk pengujian retry.",
+            },
+        ],
+        article_query_results=[None, None],
+        content_query_result=existing_article,
+    )
+
+    assert result["articles_saved"] == 0
+    assert result["duplicates_skipped"] == 1
+    assert db.add.call_count == 1
+
+
+def test_retry_accepts_different_content_from_same_source():
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            httpx.ConnectError("Koneksi awal gagal"),
+            {
+                "title": "Judul Artikel Uji",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+                "content": "Konten artikel yang berbeda.",
+            },
+        ],
+        article_query_results=[None, None],
+    )
+
+    assert result["articles_saved"] == 1
+    assert result["duplicates_skipped"] == 0
+    assert db.add.call_count == 2
+
+
+def test_content_deduplication_is_scoped_to_source():
+    db = MagicMock()
+    query = MagicMock()
+    db.query.return_value = query
+    query.filter.return_value = query
+
+    collector.find_existing_content(db, 7, "hash-uji")
+
+    filters = query.filter.call_args.args
+
+    assert len(filters) == 2
+    assert str(filters[0]) == "news_articles.source_id = :source_id_1"
+    assert str(filters[1]) == "news_articles.content_hash = :content_hash_1"
+
+
+def test_is_canonical_url_integrity_error_detects_sqlite_unique_conflict():
+    class FakeIntegrityError:
+        orig = Exception(
+            "UNIQUE constraint failed: "
+            "news_articles.source_id, news_articles.canonical_url"
+        )
+
+    assert collector.is_canonical_url_integrity_error(
+        FakeIntegrityError()
+    ) is True
+
+
+def test_is_canonical_url_integrity_error_rejects_other_constraints():
+    class FakeIntegrityError:
+        orig = Exception(
+            "NOT NULL constraint failed: news_articles.title"
+        )
+
+    assert collector.is_canonical_url_integrity_error(
+        FakeIntegrityError()
+    ) is False
+
+
+def test_normal_collection_treats_canonical_url_integrity_error_as_duplicate():
+    integrity_error = IntegrityError(
+        "INSERT",
+        {},
+        Exception(
+            "UNIQUE constraint failed: "
+            "news_articles.source_id, news_articles.canonical_url"
+        ),
+    )
+
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            {
+                "title": "Judul Artikel",
+                "content": "Isi artikel untuk pengujian.",
+                "author": "Redaksi",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+            }
+        ],
+        article_query_results=[None],
+        commit_side_effect=[
+            None,              # Commit CollectionRun awal
+            integrity_error,   # Commit artikel mengalami konflik URL
+            None,              # Commit akhir CollectionRun
+        ],
+    )
+
+    assert result["status"] == "completed"
+    assert result["articles_saved"] == 0
+    assert result["duplicates_skipped"] == 1
+    assert result["articles_failed"] == 0
+
+def test_retry_treats_canonical_url_integrity_error_as_duplicate():
+    integrity_error = IntegrityError(
+        "INSERT",
+        {},
+        Exception(
+            "UNIQUE constraint failed: "
+            "news_articles.source_id, news_articles.canonical_url"
+        ),
+    )
+
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            httpx.ConnectError("Simulasi koneksi gagal"),
+            {
+                "title": "Judul Artikel",
+                "content": "Isi artikel untuk pengujian retry.",
+                "author": "Redaksi",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+            },
+        ],
+        article_query_results=[None, None],
+        commit_side_effect=[
+            None,              # Commit CollectionRun awal
+            integrity_error,   # Commit artikel saat retry
+            None,              # Commit akhir CollectionRun
+        ],
+    )
+
+    assert result["status"] == "completed"
+    assert result["articles_saved"] == 0
+    assert result["duplicates_skipped"] == 1
+    assert result["articles_failed"] == 0
+
+
+def test_is_content_hash_integrity_error_detects_sqlite_unique_conflict():
+    class FakeIntegrityError:
+        orig = Exception(
+            "UNIQUE constraint failed: "
+            "news_articles.source_id, news_articles.content_hash"
+        )
+
+    assert collector.is_content_hash_integrity_error(
+        FakeIntegrityError()
+    ) is True
+
+
+def test_normal_collection_treats_content_hash_integrity_error_as_duplicate():
+    integrity_error = IntegrityError(
+        "INSERT",
+        {},
+        Exception(
+            "UNIQUE constraint failed: "
+            "news_articles.source_id, news_articles.content_hash"
+        ),
+    )
+
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            {
+                "title": "Judul Artikel",
+                "content": "Isi artikel untuk pengujian.",
+                "author": "Redaksi",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+            }
+        ],
+        article_query_results=[None],
+        commit_side_effect=[
+            None,              # Commit CollectionRun awal
+            integrity_error,   # Konflik content_hash
+            None,              # Commit akhir CollectionRun
+        ],
+    )
+
+    assert result["status"] == "completed"
+    assert result["articles_saved"] == 0
+    assert result["duplicates_skipped"] == 1
+    assert result["articles_failed"] == 0
+
+
+def test_retry_treats_content_hash_integrity_error_as_duplicate():
+    integrity_error = IntegrityError(
+        "INSERT",
+        {},
+        Exception(
+            "UNIQUE constraint failed: "
+            "news_articles.source_id, news_articles.content_hash"
+        ),
+    )
+
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            httpx.ConnectError("Simulasi koneksi gagal"),
+            {
+                "title": "Judul Artikel",
+                "content": "Isi artikel untuk pengujian retry.",
+                "author": "Redaksi",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+            },
+        ],
+        article_query_results=[None, None],
+        commit_side_effect=[
+            None,              # Commit CollectionRun awal
+            integrity_error,   # Konflik content_hash saat retry
+            None,              # Commit akhir CollectionRun
+        ],
+    )
+
+    assert result["status"] == "completed"
+    assert result["articles_saved"] == 0
+    assert result["duplicates_skipped"] == 1
+    assert result["articles_failed"] == 0
+
+
+def test_normal_collection_counts_other_integrity_error_as_failure():
+    integrity_error = IntegrityError(
+        "INSERT",
+        {},
+        Exception("NOT NULL constraint failed: news_articles.title"),
+    )
+
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            {
+                "title": "Judul Artikel",
+                "content": "Isi artikel untuk pengujian.",
+                "author": "Redaksi",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+            }
+        ],
+        article_query_results=[None],
+        commit_side_effect=[
+            None,
+            integrity_error,
+            None,
+        ],
+    )
+
+    assert result["status"] == "completed"
+    assert result["articles_saved"] == 0
+    assert result["duplicates_skipped"] == 0
+    assert result["articles_failed"] == 1
