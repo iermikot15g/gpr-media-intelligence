@@ -53,7 +53,7 @@ def normalize_url(url: str) -> str:
 
 
 def seed_default_sources():
-    """Memasukkan sumber awal hanya jika belum ada."""
+    """Memasukkan sumber awal dan konfigurasi operasional tanpa menimpa konfigurasi pengguna."""
     db = next(get_db())
 
     default_sources = [
@@ -77,6 +77,13 @@ def seed_default_sources():
             "base_url": "https://www.memoonline.co.id",
             "description": "Media Online - Uji Coba Integrasi",
             "is_active": False,
+            "operational_config": (
+                '{"article_path_prefixes":["/berita/"],'
+                '"rss_enabled":false,'
+                '"sitemap_candidate_limit":50,'
+                '"max_candidates_per_source":50,'
+                '"max_articles_per_source":5}'
+            ),
         },
     ]
 
@@ -90,14 +97,23 @@ def seed_default_sources():
 
             if not existing:
                 db.add(MediaSource(**source))
+                continue
+
+            # Isi konfigurasi hanya jika konfigurasi lama masih kosong.
+            operational_config = source.get("operational_config")
+
+            if (
+                operational_config
+                and not (existing.operational_config or "").strip()
+            ):
+                existing.operational_config = operational_config
 
         db.commit()
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
-
-
-seed_default_sources()
-
 
 @app.get("/", response_class=HTMLResponse)
 def dashboard(
@@ -729,6 +745,7 @@ async def update_source(
             source.validated_at = None
             source.validation_config = None
             source.validation_report = None
+            source.operational_config = None
 
         db.commit()
 

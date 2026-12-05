@@ -19,6 +19,30 @@ def test_source_validation_config_handles_invalid_json():
 
     assert collector._source_validation_config(source) == {}
 
+def test_source_operational_config_parses_json():
+    source = MagicMock()
+    source.operational_config = (
+        '{"article_path_prefixes": ["/berita/"], "rss_enabled": false}'
+    )
+
+    config = collector._source_operational_config(source)
+
+    assert config["article_path_prefixes"] == ["/berita/"]
+    assert config["rss_enabled"] is False
+
+
+def test_source_operational_config_handles_invalid_json():
+    source = MagicMock()
+    source.operational_config = "bukan-json"
+
+    assert collector._source_operational_config(source) == {}
+
+
+def test_source_operational_config_rejects_non_dict_json():
+    source = MagicMock()
+    source.operational_config = '["/berita/"]'
+
+    assert collector._source_operational_config(source) == {}
 
 def test_homepage_discovery_returns_only_allowed_article_urls():
     client = MagicMock()

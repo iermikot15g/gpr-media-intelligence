@@ -25,28 +25,61 @@ def test_parse_date_returns_none_for_invalid_value():
 
     assert result is None
 
+
 def test_kanalnews_category_urls_are_excluded():
+    config = {
+        "excluded_paths": [
+            "/peristiwa",
+            "/kesehatan",
+            "/politik",
+            "/opini",
+            "/tni-polri",
+            "/uncategorized",
+        ],
+        "excluded_path_prefixes": ["/regional"],
+    }
+
     category_urls = [
         "https://www.kanalnews.id/peristiwa/",
         "https://www.kanalnews.id/kesehatan/",
         "https://www.kanalnews.id/politik/",
         "https://www.kanalnews.id/opini/",
         "https://www.kanalnews.id/tni-polri/",
+        "https://www.kanalnews.id/regional/",
+        "https://www.kanalnews.id/regional/sumenep/",
+        "https://www.kanalnews.id/uncategorized/",
     ]
 
     for url in category_urls:
-        assert collector.is_non_article_url(url) is True
+        assert collector.is_non_article_url(url, config) is True
 
 
 def test_kanalnews_article_url_is_not_excluded():
+    config = {
+        "excluded_paths": [
+            "/peristiwa",
+            "/kesehatan",
+            "/politik",
+            "/opini",
+            "/tni-polri",
+            "/uncategorized",
+        ],
+        "excluded_path_prefixes": ["/regional"],
+    }
+
     article_url = (
         "https://www.kanalnews.id/"
         "diduga-ada-intimidasi-video-cekcok-perawat-rs-bhc-sumenep-dihapus-pemilik-akun-minta-takedown-berita/"
     )
 
-    assert collector.is_non_article_url(article_url) is False
+    assert collector.is_non_article_url(article_url, config) is False
+
 
 def test_memo_category_urls_are_excluded():
+    config = {
+        "article_path_prefixes": ["/berita/"],
+    }
+
     category_urls = [
         "https://www.memoonline.co.id/kategori/",
         "https://www.memoonline.co.id/kategori/pemerintahan/",
@@ -56,16 +89,20 @@ def test_memo_category_urls_are_excluded():
     ]
 
     for url in category_urls:
-        assert collector.is_non_article_url(url) is True
+        assert collector.is_non_article_url(url, config) is True
 
 
 def test_memo_article_url_is_not_excluded():
+    config = {
+        "article_path_prefixes": ["/berita/"],
+    }
+
     article_url = (
         "https://www.memoonline.co.id/berita/"
         "umk-lumajang-2027-naik-654-persen"
     )
 
-    assert collector.is_non_article_url(article_url) is False
+    assert collector.is_non_article_url(article_url, config) is False
 
 
 def test_memo_category_path_on_other_domain_is_not_excluded():
@@ -73,10 +110,12 @@ def test_memo_category_path_on_other_domain_is_not_excluded():
 
     assert collector.is_non_article_url(url) is False
 
+
 def test_category_path_on_other_domain_is_not_excluded():
     url = "https://media-lain.test/peristiwa/"
 
     assert collector.is_non_article_url(url) is False
+
 
 def test_extract_published_date_from_article_meta():
     html = """
@@ -285,6 +324,7 @@ def _run_collection_retry_test(
     rss_candidates=None,
     source_name="Media Uji",
     source_base_url="https://media-uji.test",
+    source_operational_config=None,
     return_sitemap_mock=False,
     return_rss_mocks=False,
     content_query_result=None,
@@ -297,6 +337,7 @@ def _run_collection_retry_test(
     source.id = 7
     source.name = source_name
     source.base_url = source_base_url
+    source.operational_config = source_operational_config
 
     run = MagicMock()
     run.id = 123
@@ -468,6 +509,9 @@ def test_memo_online_skips_rss_discovery():
         rss_candidates=[],
         source_name="MEMO Online",
         source_base_url="https://www.memoonline.co.id",
+        source_operational_config={
+            "rss_enabled": False,
+        },
         return_rss_mocks=True,
     )
 
@@ -735,6 +779,9 @@ def test_memo_sitemap_candidate_limit_is_50():
             rss_candidates=[],
             source_name="MEMO Online",
             source_base_url="https://www.memoonline.co.id",
+            source_operational_config={
+                "sitemap_candidate_limit": 50,
+            },
             return_sitemap_mock=True,
         )
     )

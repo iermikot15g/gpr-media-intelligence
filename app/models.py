@@ -58,6 +58,7 @@ class MediaSource(Base):
     validated_at = Column(DateTime, nullable=True)
     validation_config = Column(Text, nullable=True)
     validation_report = Column(Text, nullable=True)
+    operational_config = Column(Text, nullable=True)
 
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(
