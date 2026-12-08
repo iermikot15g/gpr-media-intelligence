@@ -14,16 +14,65 @@ def test_parse_date_converts_timezone_to_utc():
     assert result == datetime(2026, 11, 19, 3, 0)
 
 
-def test_parse_date_preserves_naive_datetime():
+def test_parse_date_assumes_wib_for_naive_datetime():
     result = collector.parse_date("2026-11-19T10:00:00")
 
-    assert result == datetime(2026, 11, 19, 10, 0)
+    assert result == datetime(2026, 11, 19, 3, 0)
 
 
 def test_parse_date_returns_none_for_invalid_value():
     result = collector.parse_date("tanggal tidak valid")
 
     assert result is None
+
+
+def test_normalize_url_lowercases_scheme_and_hostname():
+    result = collector.normalize_url(
+        "HTTPS://WWW.Example.COM/berita/"
+    )
+
+    assert result == "https://www.example.com/berita"
+
+
+def test_normalize_url_removes_fragment_and_trailing_slash():
+    result = collector.normalize_url(
+        "https://example.com/berita/#komentar"
+    )
+
+    assert result == "https://example.com/berita"
+
+
+def test_normalize_url_removes_tracking_parameters():
+    result = collector.normalize_url(
+        "https://example.com/berita/"
+        "?id=123&utm_source=facebook&fbclid=abc"
+    )
+
+    assert result == "https://example.com/berita?id=123"
+
+
+def test_normalize_url_preserves_meaningful_query_parameters():
+    result = collector.normalize_url(
+        "https://example.com/berita?id=123&page=2"
+    )
+
+    assert result == "https://example.com/berita?id=123&page=2"
+
+
+def test_normalize_url_preserves_repeated_and_empty_parameters():
+    result = collector.normalize_url(
+        "https://example.com/berita?id=1&id=2&flag="
+    )
+
+    assert result == "https://example.com/berita?id=1&id=2&flag="
+
+
+def test_normalize_url_preserves_path_case_and_path_parameters():
+    result = collector.normalize_url(
+        "https://example.com/Berita/Artikel;format=amp/"
+    )
+
+    assert result == "https://example.com/Berita/Artikel;format=amp"
 
 
 def test_kanalnews_category_urls_are_excluded():
@@ -167,6 +216,140 @@ def test_extract_published_date_does_not_use_modified_date():
 
     assert result is None
 
+def test_extract_canonical_url_absolute():
+    html = """
+    <html>
+        <head>
+            <link rel="canonical"
+                  href="https://contoh.test/berita/artikel-utama">
+        </head>
+    </html>
+    """
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/berita/artikel-lain",
+    )
+
+    assert result == "https://contoh.test/berita/artikel-utama"
+
+
+def test_extract_canonical_url_relative():
+    html = """
+    <html>
+        <head>
+            <link rel="canonical" href="/berita/artikel-utama">
+        </head>
+    </html>
+    """
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/berita/artikel-lain",
+    )
+
+    assert result == "https://contoh.test/berita/artikel-utama"
+
+
+def test_extract_canonical_url_removes_tracking_parameters():
+    html = """
+    <html>
+        <head>
+            <link rel="canonical"
+                  href="https://contoh.test/artikel?id=10&utm_source=facebook">
+        </head>
+    </html>
+    """
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/artikel",
+    )
+
+    assert result == "https://contoh.test/artikel?id=10"
+
+
+def test_extract_canonical_url_missing():
+    html = "<html><head></head><body>Artikel</body></html>"
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/artikel",
+    )
+
+    assert result is None
+
+
+def test_extract_canonical_url_rejects_different_host():
+    html = """
+    <html>
+        <head>
+            <link rel="canonical"
+                  href="https://domain-lain.test/artikel">
+        </head>
+    </html>
+    """
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/artikel",
+    )
+
+    assert result is None
+
+
+def test_extract_canonical_url_rejects_unsafe_scheme():
+    html = """
+    <html>
+        <head>
+            <link rel="canonical" href="javascript:alert(1)">
+        </head>
+    </html>
+    """
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/artikel",
+    )
+
+    assert result is None
+
+
+def test_extract_canonical_url_rejects_unsupported_port():
+    html = """
+    <html>
+        <head>
+            <link rel="canonical"
+                  href="https://contoh.test:444/artikel">
+        </head>
+    </html>
+    """
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/artikel",
+    )
+
+    assert result is None
+
+
+def test_extract_canonical_url_rejects_credentials():
+    html = """
+    <html>
+        <head>
+            <link rel="canonical"
+                  href="https://user:password@contoh.test/artikel">
+        </head>
+    </html>
+    """
+
+    result = collector.extract_canonical_url(
+        html,
+        "https://contoh.test/artikel",
+    )
+
+    assert result is None
+
 def make_mock_run():
     run = MagicMock()
     run.id = 123
@@ -246,6 +429,111 @@ def test_collection_final_commit_failure(mock_session_local):
     db.rollback.assert_called_once()
     db.close.assert_called_once()
 
+
+@patch("app.collector.SessionLocal")
+def test_collection_final_commit_failure_recovers_with_separate_session(
+    mock_session_local,
+):
+    primary_db = MagicMock()
+    recovery_db = MagicMock()
+    run = make_mock_run()
+
+    mock_session_local.side_effect = [
+        primary_db,
+        recovery_db,
+    ]
+
+    primary_db.query.return_value.filter.return_value.all.return_value = []
+
+    # Commit pertama berhasil, commit akhir gagal.
+    primary_db.commit.side_effect = [
+        None,
+        RuntimeError("Commit akhir gagal"),
+    ]
+
+    with patch.object(collector, "CollectionRun", return_value=run):
+        result = collector.collect_articles(
+            date(2026, 11, 18),
+            date(2026, 11, 19),
+        )
+
+    assert result["status"] == "failed"
+    assert result["run_id"] == 123
+    assert result["recovery_attempted"] is True
+    assert result["recovery_succeeded"] is True
+
+    assert "Commit akhir gagal" in result["error_message"]
+
+    recovery_db.query.return_value.filter.return_value.update.assert_called_once()
+
+    update_values = (
+        recovery_db.query.return_value
+        .filter.return_value
+        .update.call_args.args[0]
+    )
+
+    assert update_values["status"] == "failed"
+    assert "observability_data" in update_values
+
+    import json
+
+    observability = json.loads(update_values["observability_data"])
+    assert observability["schema_version"] == 1
+    assert "summary" in observability
+    assert "source_stats" in observability
+    assert "outcomes" in observability
+
+    recovery_db.commit.assert_called_once()
+    recovery_db.rollback.assert_not_called()
+    recovery_db.close.assert_called_once()
+
+    primary_db.rollback.assert_called_once()
+    primary_db.close.assert_called_once()
+
+
+@patch("app.collector.SessionLocal")
+def test_collection_recovery_failure_closes_separate_session(
+    mock_session_local,
+):
+    primary_db = MagicMock()
+    recovery_db = MagicMock()
+    run = make_mock_run()
+
+    mock_session_local.side_effect = [
+        primary_db,
+        recovery_db,
+    ]
+
+    primary_db.query.return_value.filter.return_value.all.return_value = []
+
+    primary_db.commit.side_effect = [
+        None,
+        RuntimeError("Commit akhir gagal"),
+    ]
+
+    recovery_db.commit.side_effect = RuntimeError(
+        "Commit pemulihan gagal"
+    )
+
+    with patch.object(collector, "CollectionRun", return_value=run):
+        result = collector.collect_articles(
+            date(2026, 11, 18),
+            date(2026, 11, 19),
+        )
+
+    assert result["status"] == "failed"
+    assert result["run_id"] == 123
+    assert result["recovery_attempted"] is True
+    assert result["recovery_succeeded"] is False
+
+    recovery_db.commit.assert_called_once()
+    recovery_db.rollback.assert_called_once()
+    recovery_db.close.assert_called_once()
+
+    primary_db.rollback.assert_called_once()
+    primary_db.close.assert_called_once()
+
+
 def test_extract_article_succeeds_after_retry():
     mock_client = MagicMock()
 
@@ -314,6 +602,170 @@ def test_extract_article_single_attempt():
     assert mock_client.get.call_count == 1
     mock_sleep.assert_not_called()
 
+def test_extract_article_returns_none_when_content_is_empty():
+    mock_client = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "<html><body>Menu Berita</body></html>"
+    mock_response.raise_for_status.return_value = None
+    mock_client.get.return_value = mock_response
+
+    with patch.object(
+        collector.trafilatura,
+        "extract",
+        return_value=None,
+    ):
+        with patch.object(
+            collector.trafilatura,
+            "extract_metadata",
+            return_value=None,
+        ):
+            result = collector.extract_article(
+                mock_client,
+                "https://contoh.test/artikel",
+            )
+
+    assert result is None
+
+
+def test_extract_article_accepts_short_breaking_news():
+    mock_client = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "<html><body>Polisi menangkap pelaku.</body></html>"
+    mock_response.raise_for_status.return_value = None
+    mock_client.get.return_value = mock_response
+
+    with patch.object(
+        collector.trafilatura,
+        "extract",
+        return_value="Polisi menangkap pelaku.",
+    ):
+        with patch.object(
+            collector.trafilatura,
+            "extract_metadata",
+            return_value=None,
+        ):
+            result = collector.extract_article(
+                mock_client,
+                "https://contoh.test/berita-singkat",
+            )
+
+    assert result is not None
+    assert result["content"] == "Polisi menangkap pelaku."
+
+
+def test_extract_article_returns_none_when_content_extraction_raises():
+    mock_client = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "<html><body>Artikel berita</body></html>"
+    mock_response.raise_for_status.return_value = None
+    mock_client.get.return_value = mock_response
+
+    with patch.object(
+        collector.trafilatura,
+        "extract",
+        side_effect=ValueError("Ekstraksi gagal"),
+    ):
+        result = collector.extract_article(
+            mock_client,
+            "https://contoh.test/artikel",
+        )
+
+    assert result is None
+
+
+def test_extract_article_keeps_content_when_metadata_extraction_raises():
+    mock_client = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "<html><body>Isi berita lengkap</body></html>"
+    mock_response.raise_for_status.return_value = None
+    mock_client.get.return_value = mock_response
+
+    with patch.object(
+        collector.trafilatura,
+        "extract",
+        return_value="Isi berita lengkap mengenai peristiwa daerah.",
+    ):
+        with patch.object(
+            collector.trafilatura,
+            "extract_metadata",
+            side_effect=ValueError("Metadata gagal"),
+        ):
+            result = collector.extract_article(
+                mock_client,
+                "https://contoh.test/artikel",
+            )
+
+    assert result is not None
+    assert result["content"] == (
+        "Isi berita lengkap mengenai peristiwa daerah."
+    )
+    assert result["title"] is None
+    assert result["author"] is None
+    assert result["description"] is None
+
+
+def test_extract_article_allows_missing_title_metadata():
+    mock_client = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "<html><body>Isi berita lengkap</body></html>"
+    mock_response.raise_for_status.return_value = None
+    mock_client.get.return_value = mock_response
+
+    with patch.object(
+        collector.trafilatura,
+        "extract",
+        return_value="Isi berita lengkap mengenai peristiwa daerah.",
+    ):
+        with patch.object(
+            collector.trafilatura,
+            "extract_metadata",
+            return_value=None,
+        ):
+            result = collector.extract_article(
+                mock_client,
+                "https://contoh.test/artikel",
+            )
+
+    assert result is not None
+    assert result["content"] == (
+        "Isi berita lengkap mengenai peristiwa daerah."
+    )
+    assert result["title"] is None
+    assert result["author"] is None
+    assert result["description"] is None
+
+def test_extract_article_allows_missing_optional_metadata():
+    mock_client = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "<html><body>Isi berita</body></html>"
+    mock_response.raise_for_status.return_value = None
+    mock_client.get.return_value = mock_response
+
+    metadata = MagicMock()
+    metadata.title = "Judul Berita"
+    metadata.author = None
+    metadata.description = None
+
+    with patch.object(
+        collector.trafilatura,
+        "extract",
+        return_value="Isi berita yang berhasil diekstrak.",
+    ):
+        with patch.object(
+            collector.trafilatura,
+            "extract_metadata",
+            return_value=metadata,
+        ):
+            result = collector.extract_article(
+                mock_client,
+                "https://contoh.test/artikel",
+            )
+
+    assert result is not None
+    assert result["title"] == "Judul Berita"
+    assert result["author"] is None
+    assert result["description"] is None
+
 def _run_collection_retry_test(
     extract_side_effect,
     article_query_results,
@@ -321,6 +773,7 @@ def _run_collection_retry_test(
     candidate_date_source=None,
     article_published_at="default",
     sitemap_candidates=None,
+    sitemap_roots=None,
     rss_candidates=None,
     source_name="Media Uji",
     source_base_url="https://media-uji.test",
@@ -329,6 +782,7 @@ def _run_collection_retry_test(
     return_rss_mocks=False,
     content_query_result=None,
     commit_side_effect=None,
+    retry_client_error=None,
 ):
     from contextlib import ExitStack
     from datetime import datetime, time as datetime_time
@@ -342,12 +796,8 @@ def _run_collection_retry_test(
     run = MagicMock()
     run.id = 123
     run.status = "running"
-    run.date_from = datetime.combine(
-        date(2026, 11, 19), datetime_time.min
-    )
-    run.date_to = datetime.combine(
-        date(2026, 11, 19), datetime_time.max
-    )
+    run.date_from = datetime(2026, 11, 18, 17, 0)
+    run.date_to = datetime(2026, 11, 19, 17, 0)
 
     run.sources_checked = 0
     run.articles_found = 0
@@ -367,7 +817,16 @@ def _run_collection_retry_test(
 
     article_query = MagicMock()
     article_query.filter.return_value = article_query
-    article_query.first.side_effect = article_query_results
+
+    article_query_result_iter = iter(article_query_results)
+
+    def next_article_query_result():
+        try:
+            return next(article_query_result_iter)
+        except StopIteration:
+            return None
+
+    article_query.first.side_effect = next_article_query_result
 
     def query_side_effect(model):
         if model is collector.MediaSource:
@@ -413,11 +872,14 @@ def _run_collection_retry_test(
     }
 
     sitemap_urls = (
-        ["https://media-uji.test/sitemap.xml"]
-        if sitemap_candidates or return_sitemap_mock
-        else []
+        sitemap_roots
+        if sitemap_roots is not None
+        else (
+            ["https://media-uji.test/sitemap.xml"]
+            if sitemap_candidates or return_sitemap_mock
+            else []
+        )
     )
-
     with ExitStack() as stack:
         stack.enter_context(
             patch("app.collector.SessionLocal", return_value=db)
@@ -428,7 +890,14 @@ def _run_collection_retry_test(
         stack.enter_context(
             patch(
                 "app.collector.httpx.Client",
-                side_effect=[main_context, retry_context],
+                side_effect=[
+                    main_context,
+                    (
+                        retry_client_error
+                        if retry_client_error is not None
+                        else retry_context
+                    ),
+                ],
             )
         )
         stack.enter_context(
@@ -493,6 +962,95 @@ def _run_collection_retry_test(
         return result, db, extract_mock, sitemap_mock
 
     return result, db, extract_mock
+
+def test_retry_client_failure_preserves_observability_data():
+    result, db, _ = _run_collection_retry_test(
+        extract_side_effect=collector.httpx.TransportError(
+            "Koneksi artikel terputus"
+        ),
+        article_query_results=[None],
+        retry_client_error=RuntimeError(
+            "Simulasi kegagalan client retry"
+        ),
+    )
+
+    import json
+
+    assert result["status"] == "failed"
+    assert result["run_id"] == 123
+    assert "Simulasi kegagalan client retry" in (
+        result["error_message"]
+    )
+
+    assert result["observability_data"]
+
+    observability = json.loads(
+        result["observability_data"]
+    )
+
+    assert observability["schema_version"] == 1
+
+    assert observability["summary"]["sources_checked"] == 1
+
+    assert len(observability["source_stats"]) == 1
+
+    source_stats = observability["source_stats"][0]
+
+    assert source_stats["source_id"] == 7
+    assert source_stats["source"] == "Media Uji"
+
+    assert observability["outcomes"]["queued_for_retry"] == 1
+
+    assert result["outcomes"]["queued_for_retry"] == 1
+
+    assert db.rollback.call_count == 2
+    db.close.assert_called_once()
+
+def test_sitemap_scan_state_is_shared_across_root_sitemaps():
+    roots = [
+        "https://media-uji.test/sitemap-1.xml",
+        "https://media-uji.test/sitemap-2.xml",
+    ]
+
+    candidate = {
+        "url": "https://media-uji.test/artikel/contoh",
+        "title": "Judul Kandidat",
+        "date": datetime(2026, 11, 19, 10, 0),
+        "date_source": "sitemap_lastmod",
+    }
+
+    with patch.object(
+        collector,
+        "MAX_CONFIGURED_CANDIDATES_PER_SOURCE",
+        3,
+    ):
+        (
+            result,
+            db,
+            extract_mock,
+            sitemap_mock,
+        ) = _run_collection_retry_test(
+            extract_side_effect=[],
+            article_query_results=[],
+            sitemap_candidates=[candidate],
+            rss_candidates=[],
+            sitemap_roots=roots,
+            return_sitemap_mock=True,
+        )
+
+    assert result["status"] == "completed"
+    assert sitemap_mock.call_count == 2
+
+    first_state = sitemap_mock.call_args_list[0].kwargs.get(
+        "_scan_state"
+    )
+    second_state = sitemap_mock.call_args_list[1].kwargs.get(
+        "_scan_state"
+    )
+
+    assert first_state is not None
+    assert second_state is first_state
+    assert first_state == {"count": 0}
 
 
 def test_memo_online_skips_rss_discovery():
@@ -565,6 +1123,67 @@ def test_retry_queue_saves_article_successfully():
     assert extract_mock.call_args_list[1].kwargs["max_attempts"] == 1
 
 
+def test_normal_collection_persists_extraction_method():
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            {
+                "title": "Artikel Normal",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+                "content": "Isi artikel normal untuk pengujian.",
+                "description": "Ringkasan",
+                "author": "Redaksi",
+                "extraction_method": "trafilatura",
+            },
+        ],
+        article_query_results=[None, None],
+    )
+
+    assert result["status"] == "completed"
+    assert result["articles_saved"] == 1
+
+    saved_article = next(
+        call.args[0]
+        for call in db.add.call_args_list
+        if isinstance(call.args[0], collector.NewsArticle)
+    )
+
+    metadata = __import__("json").loads(
+        saved_article.extra_metadata
+    )
+    assert metadata["extraction_method"] == "trafilatura"
+
+
+def test_retry_collection_persists_extraction_method():
+    result, db, extract_mock = _run_collection_retry_test(
+        extract_side_effect=[
+            httpx.ConnectError("Koneksi awal gagal"),
+            {
+                "title": "Artikel Retry",
+                "published_at": datetime(2026, 11, 19, 10, 0),
+                "content": "Isi artikel retry untuk pengujian.",
+                "description": "Ringkasan",
+                "author": "Redaksi",
+                "extraction_method": "semantic_fallback",
+            },
+        ],
+        article_query_results=[None, None],
+    )
+
+    assert result["status"] == "completed"
+    assert result["articles_saved"] == 1
+
+    saved_article = next(
+        call.args[0]
+        for call in db.add.call_args_list
+        if isinstance(call.args[0], collector.NewsArticle)
+    )
+
+    metadata = __import__("json").loads(
+        saved_article.extra_metadata
+    )
+    assert metadata["extraction_method"] == "semantic_fallback"
+
+
 def test_retry_queue_counts_failed_retry():
     result, db, extract_mock = _run_collection_retry_test(
         extract_side_effect=[
@@ -618,6 +1237,57 @@ def test_retry_queue_accepts_same_content_with_different_url():
     assert result["duplicates_skipped"] == 0
     assert db.add.call_count == 2
     assert extract_mock.call_count == 2
+
+
+
+def test_merge_candidates_preserves_first_rss_published_date():
+    first_rss = {
+        "url": "https://media-uji.test/artikel/contoh",
+        "title": "Judul RSS Pertama",
+        "date": datetime(2026, 11, 19, 10, 0),
+        "date_source": "rss_published",
+    }
+
+    second_rss = {
+        "url": "https://media-uji.test/artikel/contoh?utm_source=feed",
+        "title": "Judul RSS Kedua",
+        "date": datetime(2026, 11, 20, 10, 0),
+        "date_source": "rss_published",
+    }
+
+    result = collector._merge_candidates([
+        first_rss,
+        second_rss,
+    ])
+
+    assert len(result) == 1
+    assert result[0]["date"] == first_rss["date"]
+    assert result[0]["date_source"] == "rss_published"
+
+
+def test_merge_candidates_rss_published_overrides_sitemap_lastmod():
+    sitemap_candidate = {
+        "url": "https://media-uji.test/artikel/contoh",
+        "title": "Judul Sitemap",
+        "date": datetime(2026, 11, 18, 10, 0),
+        "date_source": "sitemap_lastmod",
+    }
+
+    rss_candidate = {
+        "url": "https://media-uji.test/artikel/contoh",
+        "title": "Judul RSS",
+        "date": datetime(2026, 11, 19, 10, 0),
+        "date_source": "rss_published",
+    }
+
+    result = collector._merge_candidates([
+        rss_candidate,
+        sitemap_candidate,
+    ])
+
+    assert len(result) == 1
+    assert result[0]["date"] == rss_candidate["date"]
+    assert result[0]["date_source"] == "rss_published"
 
 
 def test_rss_published_takes_priority_over_sitemap_lastmod():
@@ -791,7 +1461,12 @@ def test_memo_sitemap_candidate_limit_is_50():
 
     assert (
         sitemap_mock.call_args.kwargs["max_urls"]
-        == collector.MAX_CANDIDATES_PER_SOURCE
+        == collector.MAX_CONFIGURED_CANDIDATES_PER_SOURCE
+        == 500
+    )
+
+    assert (
+        sitemap_mock.call_args.kwargs["operational_config"]["sitemap_candidate_limit"]
         == 50
     )
 
@@ -811,7 +1486,11 @@ def test_other_source_sitemap_has_no_special_candidate_limit():
     assert result["status"] == "completed"
     sitemap_mock.assert_called_once()
 
-    assert sitemap_mock.call_args.kwargs["max_urls"] is None
+    assert (
+        sitemap_mock.call_args.kwargs["max_urls"]
+        == collector.MAX_CONFIGURED_CANDIDATES_PER_SOURCE
+        == 500
+    )
 
 
 def test_generate_content_hash_ignores_whitespace_variations():
@@ -1092,3 +1771,138 @@ def test_normal_collection_counts_other_integrity_error_as_failure():
     assert result["articles_saved"] == 0
     assert result["duplicates_skipped"] == 0
     assert result["articles_failed"] == 1
+
+def test_parse_date_handles_wib_to_utc_date_boundary():
+    result = collector.parse_date(
+        "2026-11-19T01:00:00+07:00"
+    )
+
+    assert result == datetime(2026, 11, 18, 18, 0)
+
+def test_wib_day_start_converts_to_utc():
+    result = collector._wib_day_start_utc(
+        date(2026, 12, 7)
+    )
+
+    assert result == datetime(2026, 12, 6, 17, 0)
+
+
+def test_is_date_in_range_uses_inclusive_start():
+    start = datetime(2026, 12, 6, 17, 0)
+    end = datetime(2026, 12, 7, 17, 0)
+
+    assert collector.is_date_in_range(start, start, end)
+
+
+def test_is_date_in_range_excludes_end_boundary():
+    start = datetime(2026, 12, 6, 17, 0)
+    end = datetime(2026, 12, 7, 17, 0)
+
+    assert not collector.is_date_in_range(end, start, end)
+
+
+def test_extract_semantic_article_content_from_article_element():
+    html = """
+    <html>
+        <body>
+            <nav>Menu utama Berita Nasional</nav>
+            <article>
+                <h1>Judul berita</h1>
+                <p>Polisi mengungkap kasus pencurian di wilayah setempat.</p>
+                <p>Proses penyelidikan masih berlangsung.</p>
+                <div class="related-news">Berita terkait lainnya</div>
+            </article>
+            <footer>Hak cipta dan informasi situs</footer>
+        </body>
+    </html>
+    """
+
+    result = collector._extract_semantic_article_content(html)
+
+    assert result is not None
+    assert "Polisi mengungkap kasus pencurian" in result
+    assert "Menu utama" not in result
+    assert "Hak cipta" not in result
+    assert "Berita terkait" not in result
+
+
+def test_extract_semantic_article_content_from_main_element():
+    html = """
+    <html>
+        <body>
+            <main>
+                <h1>Berita daerah</h1>
+                <p>Pemerintah daerah mengumumkan kebijakan baru.</p>
+            </main>
+        </body>
+    </html>
+    """
+
+    result = collector._extract_semantic_article_content(html)
+
+    assert result is not None
+    assert "Pemerintah daerah" in result
+
+
+def test_extract_semantic_article_content_rejects_generic_body():
+    html = """
+    <html>
+        <body>
+            <div class="container">
+                Menu berita
+                Berita populer
+                Informasi situs
+            </div>
+        </body>
+    </html>
+    """
+
+    result = collector._extract_semantic_article_content(html)
+
+    assert result is None
+
+def test_extract_semantic_article_content_does_not_duplicate_nested_article():
+    html = """
+    <html>
+        <body>
+            <main>
+                <h1>Berita Utama</h1>
+                <article>
+                    <p>Isi berita yang harus muncul satu kali.</p>
+                </article>
+            </main>
+        </body>
+    </html>
+    """
+
+    content = collector._extract_semantic_article_content(html)
+
+    assert content is not None
+    assert content.count("Isi berita yang harus muncul satu kali.") == 1
+
+
+def test_get_validated_article_content_strips_whitespace():
+    article = {"content": "  Isi berita yang valid  "}
+
+    result = collector._get_validated_article_content(article)
+
+    assert result == "Isi berita yang valid"
+
+
+def test_get_validated_article_content_rejects_empty_content():
+    article = {"content": "   "}
+
+    result = collector._get_validated_article_content(article)
+
+    assert result is None
+
+
+def test_get_validated_article_content_rejects_invalid_content():
+    assert collector._get_validated_article_content(None) is None
+    assert collector._get_validated_article_content({}) is None
+    assert collector._get_validated_article_content(
+        {"content": None}
+    ) is None
+    assert collector._get_validated_article_content(
+        {"content": 123}
+    ) is None

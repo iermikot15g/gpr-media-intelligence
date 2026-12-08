@@ -1,4 +1,3 @@
-
 from urllib.parse import urlparse
 import json
 import re
@@ -20,6 +19,7 @@ from app.models import MediaSource, NewsArticle, SourceValidationRun, Monitoring
 from app.analysis.volume import analyze_volume
 from app.analysis.media import analyze_media
 from app.analysis.topics import analyze_topics
+from app.analysis.quality import analyze_quality
 from app.source_validation import normalize_base_url, validate_source
 from app.analysis.priority import analyze_priority
 from app.reports.builder import build_report
@@ -28,6 +28,17 @@ from fastapi.responses import Response
 from app.reports.export_pdf import generate_pdf
 from app.reports.export_excel import generate_excel
 
+from zoneinfo import ZoneInfo
+from app.analysis.data_access import published_at_wib_date
+
+from sqlalchemy import inspect, text
+from app.models import (
+    MediaSource,
+    NewsArticle,
+    CollectionRun,
+    SourceValidationRun,
+    MonitoringTopic,
+)
 
 app = FastAPI(
     title="GPR Media Intelligence",
@@ -43,10 +54,40 @@ app.mount(
 
 templates = Jinja2Templates(directory="app/templates")
 
+WIB = ZoneInfo("Asia/Jakarta")
+
+
+def today_wib() -> date:
+    """Menghasilkan tanggal kalender saat ini berdasarkan WIB."""
+    return datetime.now(WIB).date()
+
 
 # Membuat tabel database jika belum tersedia
 Base.metadata.create_all(bind=engine)
 
+def migrate_collection_run_observability():
+    """Menambahkan kolom observabilitas tanpa mengubah data lama."""
+    inspector = inspect(engine)
+
+    if "collection_runs" not in inspector.get_table_names():
+        return
+
+    columns = {
+        column["name"]
+        for column in inspector.get_columns("collection_runs")
+    }
+
+    if "observability_data" not in columns:
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "ALTER TABLE collection_runs "
+                    "ADD COLUMN observability_data TEXT"
+                )
+            )
+
+
+migrate_collection_run_observability()
 
 def normalize_url(url: str) -> str:
     return normalize_base_url(url)
@@ -219,7 +260,7 @@ def analysis_page(
 ):
     """Halaman analisis volume dan tren artikel; hanya membaca arsip."""
 
-    today = date.today()
+    today = today_wib()
 
     selected_from = date_from or (today - timedelta(days=29))
     selected_to = date_to or today
@@ -365,7 +406,7 @@ def reports_page(
 ):
     """Report builder dan preview laporan, hanya membaca arsip."""
 
-    today = date.today()
+    today = today_wib()
     selected_from = date_from or (today - timedelta(days=29))
     selected_to = date_to or today
 
@@ -456,7 +497,7 @@ def export_report_pdf(
     topic_id: str | None = None,
     db: Session = Depends(get_db),
 ):
-    today = date.today()
+    today = today_wib()
     selected_from = date_from or (today - timedelta(days=29))
     selected_to = date_to or today
 
@@ -531,7 +572,7 @@ def export_report_excel(
     topic_id: str | None = None,
     db: Session = Depends(get_db),
 ):
-    today = date.today()
+    today = today_wib()
     selected_from = date_from or (today - timedelta(days=29))
     selected_to = date_to or today
 
@@ -878,6 +919,40 @@ def _collection_page_context(db: Session, result=None, error=None,
             source.id for source in active_sources
             if source.validation_status == "passed" and source.validation_config
         ]
+    observability = None
+    if result and result.get("observability_data"):
+        try:
+            parsed = json.loads(result["observability_data"])
+            if isinstance(parsed, dict):
+                observability = parsed
+        except (TypeError, ValueError):
+            observability = None
+    run_history = (
+        db.query(CollectionRun)
+        .order_by(
+            CollectionRun.started_at.desc(),
+            CollectionRun.id.desc(),
+        )
+        .limit(20)
+        .all()
+    )
+    for run in run_history:
+        if run.date_from and run.date_to:
+            run.display_date_from = (
+                run.date_from + timedelta(hours=7)
+            ).date()
+
+            run.display_date_to = (
+                run.date_to + timedelta(hours=7)
+            ).date() - timedelta(days=1)
+    quality_date_to = today_wib()
+    quality_date_from = quality_date_to - timedelta(days=29)
+
+    quality_result = analyze_quality(
+        db=db,
+        date_from=quality_date_from,
+        date_to=quality_date_to,
+    )
     return {
         "active_sources": active_sources,
         "selected_source_ids": selected_source_ids,
@@ -885,6 +960,11 @@ def _collection_page_context(db: Session, result=None, error=None,
         "error": error,
         "date_from_value": date_from_value,
         "date_to_value": date_to_value,
+        "observability": observability,
+        "run_history": run_history,
+        "quality_result": quality_result,
+        "quality_date_from": quality_date_from,
+        "quality_date_to": quality_date_to,
     }
 
 
@@ -1607,9 +1687,15 @@ def filter_monitoring_matches(
             continue
         if source_id is not None and article.source_id != source_id:
             continue
-        if date_from and (published_at is None or published_at.date() < date_from):
+        published_date = published_at_wib_date(published_at)
+
+        if date_from and (
+            published_date is None or published_date < date_from
+        ):
             continue
-        if date_to and (published_at is None or published_at.date() > date_to):
+        if date_to and (
+            published_date is None or published_date > date_to
+        ):
             continue
         if search_term:
             searchable_text = " ".join((

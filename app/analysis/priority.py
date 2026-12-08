@@ -2,7 +2,10 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from app.analysis.data_access import get_previous_period_filters
+from app.analysis.data_access import (
+    get_previous_period_filters,
+    published_at_wib_date,
+)
 from app.analysis.filters import validate_volume_filters
 
 
@@ -27,7 +30,7 @@ def _filter_matches(matches, date_from, date_to, source_id=None):
         if published_at is None:
             continue
 
-        published_date = published_at.date()
+        published_date = published_at_wib_date(published_at)
 
         if published_date < date_from or published_date > date_to:
             continue
@@ -216,7 +219,9 @@ def analyze_priority(
     )
 
     for item in current_articles:
-        day_key = item["article"].published_at.date().isoformat()
+        day_key = published_at_wib_date(
+            item["article"].published_at
+        ).isoformat()
         daily_counts[day_key][item["relevance_level"]] += 1
 
     daily_trend = []

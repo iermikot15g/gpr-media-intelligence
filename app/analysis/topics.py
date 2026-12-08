@@ -3,7 +3,10 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta
 from typing import Callable
 
-from app.analysis.data_access import get_previous_period_filters
+from app.analysis.data_access import (
+    get_previous_period_filters,
+    published_at_wib_date,
+)
 from app.analysis.filters import validate_volume_filters
 
 
@@ -18,7 +21,7 @@ def _filter_topic_matches(matches, date_from, date_to, source_id=None):
         if published_at is None:
             continue
 
-        published_date = published_at.date()
+        published_date = published_at_wib_date(published_at)
 
         if published_date < date_from or published_date > date_to:
             continue
@@ -147,7 +150,9 @@ def analyze_topics(
 
     for item in topic_results:
         for match in item["articles"]:
-            published_date = match["article"].published_at.date()
+            published_date = published_at_wib_date(
+                match["article"].published_at
+            )
             key = (published_date.isoformat(), item["topic_id"])
             daily_counts[key] += 1
 

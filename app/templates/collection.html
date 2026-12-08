@@ -1,4 +1,3 @@
-
 {% extends "base.html" %}
 
 {% block title %}Pengumpulan Artikel - GPR Media Intelligence{% endblock %}
@@ -165,6 +164,92 @@
 
         </div>
 
+        {% if observability and observability.source_stats %}
+        <div class="source-stats-section">
+
+            <h3>Statistik Pengumpulan per Sumber</h3>
+
+            <div class="failure-table-wrapper">
+                <table class="failure-table">
+                    <thead>
+                        <tr>
+                            <th>Sumber Media</th>
+                            <th>Kandidat Ditemukan</th>
+                            <th>Artikel Tersimpan</th>
+                            <th>Duplikat Dilewati</th>
+                            <th>Artikel Gagal</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        {% for source in observability.source_stats %}
+                        <tr>
+                            <td>{{ source.source }}</td>
+                            <td>{{ source.candidates_found }}</td>
+                            <td>{{ source.articles_saved }}</td>
+                            <td>{{ source.duplicates_skipped }}</td>
+                            <td>{{ source.articles_failed }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+        </div>
+        {% endif %}
+
+        {% if observability and observability.outcomes %}
+        <div class="source-stats-section">
+
+            <h3>Ringkasan Outcome Pengumpulan</h3>
+
+            <div class="failure-table-wrapper">
+                <table class="failure-table">
+                    <thead>
+                        <tr>
+                            <th>Kategori</th>
+                            <th>Jumlah</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        {% for category, count in observability.outcomes.items() %}
+                        <tr>
+                            <td>
+                                {% if "duplicate" in category %}
+                                    Duplikat dilewati
+                                {% elif category == "queued_for_retry" %}
+                                    Masuk antrean percobaan ulang
+                                {% elif category == "retry_saved" %}
+                                    Berhasil disimpan melalui percobaan ulang
+                                {% elif "robots_disallowed" in category %}
+                                    Ditolak oleh robots.txt
+                                {% elif "unsafe_or_invalid_url" in category %}
+                                    URL tidak aman atau tidak valid
+                                {% elif "non_article_url" in category %}
+                                    Bukan URL artikel
+                                {% elif "publication_date" in category %}
+                                    Masalah tanggal publikasi
+                                {% elif "out_of_date_range" in category %}
+                                    Di luar rentang tanggal
+                                {% elif "article_quota" in category %}
+                                    Batas artikel tercapai
+                                {% elif "empty_candidate_url" in category %}
+                                    URL kandidat kosong
+                                {% else %}
+                                    {{ category.replace("_", " ") | title }}
+                                {% endif %}
+                            </td>
+                            <td>{{ count }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+
+        </div>
+        {% endif %}
+
         <p class="muted">
             Angka artikel ditemukan menunjukkan jumlah kandidat unik dari metode
             penemuan yang digunakan oleh sumber terpilih, bukan jumlah seluruh
@@ -238,7 +323,198 @@
         {% endif %}
 
     </section>
+
     {% endif %}
+
+    <section class="collection-card">
+        <h2>Kualitas Arsip Berita</h2>
+
+        <p class="muted">
+            Analisis kualitas artikel berdasarkan tanggal publikasi
+            {{ quality_date_from.strftime("%d-%m-%Y") }}
+            s.d.
+            {{ quality_date_to.strftime("%d-%m-%Y") }} (WIB).
+            Analisis ini mencakup seluruh sumber media.
+        </p>
+
+        {% if quality_result %}
+            {% set summary = quality_result.summary %}
+            {% set lengths = quality_result.content_length %}
+
+            <h3>Ringkasan Kualitas</h3>
+
+            <div class="stats">
+                <div class="stat">
+                    Total Artikel
+                    <strong>{{ summary.total_articles }}</strong>
+                </div>
+
+                <div class="stat">
+                    Artikel Tanpa Tanggal
+                    <strong>{{ summary.undated_articles }}</strong>
+                </div>
+
+                <div class="stat">
+                    Judul Terisi
+                    <strong>{{ summary.title_complete }}</strong>
+                </div>
+
+                <div class="stat">
+                    Konten Terisi
+                    <strong>{{ summary.content_complete }}</strong>
+                </div>
+
+                <div class="stat">
+                    Ringkasan Terisi
+                    <strong>{{ summary.summary_complete }}</strong>
+                </div>
+
+                <div class="stat">
+                    Penulis Terisi
+                    <strong>{{ summary.author_complete }}</strong>
+                </div>
+
+                <div class="stat">
+                    Artikel dengan Metadata Tidak Lengkap
+                    <strong>{{ summary.incomplete_articles }}</strong>
+                </div>
+
+                <div class="stat">
+                    Konten Pendek
+                    <strong>{{ summary.short_content_percentage }}%</strong>
+                </div>
+            </div>
+
+            <h3>Distribusi Panjang Konten</h3>
+
+            <div class="failure-table-wrapper">
+                <table class="failure-table">
+                    <thead>
+                        <tr>
+                            <th>Kategori</th>
+                            <th>Panjang Konten</th>
+                            <th>Jumlah Artikel</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        <tr>
+                            <td>Sangat Pendek</td>
+                            <td>Di bawah 100 karakter</td>
+                            <td>{{ lengths.very_short }}</td>
+                        </tr>
+
+                        <tr>
+                            <td>Pendek</td>
+                            <td>100–499 karakter</td>
+                            <td>{{ lengths.short }}</td>
+                        </tr>
+
+                        <tr>
+                            <td>Menengah</td>
+                            <td>500–999 karakter</td>
+                            <td>{{ lengths.medium }}</td>
+                        </tr>
+
+                        <tr>
+                            <td>Panjang</td>
+                            <td>1.000 karakter atau lebih</td>
+                            <td>{{ lengths.long }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <p class="muted">
+                Konten pendek merupakan indikator untuk pemeriksaan lebih lanjut,
+                bukan otomatis berarti artikel berkualitas buruk. Berita singkat
+                atau breaking news dapat memiliki konten pendek yang valid.
+                Persentase konten pendek dihitung dari artikel yang memiliki konten.
+            </p>
+
+        {% else %}
+            <p class="muted">
+                Data analisis kualitas belum tersedia.
+            </p>
+        {% endif %}
+    </section>
+
+    <section class="collection-card">
+        <h2>Riwayat Pengumpulan</h2>
+
+        <p class="muted">
+            Menampilkan maksimal 20 proses pengumpulan terbaru.
+        </p>
+
+        {% if run_history %}
+        <div class="failure-table-wrapper">
+            <table class="failure-table">
+                <thead>
+                    <tr>
+                        <th>ID</th>
+                        <th>Mulai</th>
+                        <th>Periode Publikasi</th>
+                        <th>Status</th>
+                        <th>Sumber</th>
+                        <th>Ditemukan</th>
+                        <th>Tersimpan</th>
+                        <th>Duplikat</th>
+                        <th>Gagal</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    {% for run in run_history %}
+                    <tr>
+                        <td>#{{ run.id }}</td>
+
+                        <td>
+                            {% if run.started_at %}
+                                {{ run.started_at.strftime("%d-%m-%Y %H:%M:%S") }}
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            {% if run.display_date_from and run.display_date_to %}
+                                {{ run.display_date_from.strftime("%d-%m-%Y") }}
+                                s.d.
+                                {{ run.display_date_to.strftime("%d-%m-%Y") }}
+                            {% else %}
+                                -
+                            {% endif %}
+                        </td>
+
+                        <td>
+                            {% if run.status == "completed" %}
+                                Selesai
+                            {% elif run.status == "failed" %}
+                                Gagal
+                            {% elif run.status == "running" %}
+                                Berjalan
+                            {% else %}
+                                {{ run.status }}
+                            {% endif %}
+                        </td>
+
+                        <td>{{ run.sources_checked or 0 }}</td>
+                        <td>{{ run.articles_found or 0 }}</td>
+                        <td>{{ run.articles_saved or 0 }}</td>
+                        <td>{{ run.duplicates_skipped or 0 }}</td>
+                        <td>{{ run.articles_failed or 0 }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+
+        {% else %}
+            <p class="muted">
+                Belum ada riwayat pengumpulan artikel.
+            </p>
+        {% endif %}
+    </section>
 
 </div>
 {% endblock %}

@@ -27,11 +27,14 @@ from app.database import SessionLocal
 from app.models import MediaSource, NewsArticle, CollectionRun
 from app.source_validation import (
     _extract_homepage_article_urls,
+    _extract_homepage_discovery_links,
     safe_get as validation_safe_get,
     validate_public_url,
 )
 
 from bs4 import BeautifulSoup
+
+from zoneinfo import ZoneInfo
 
 
 logger = logging.getLogger(__name__)
@@ -46,14 +49,28 @@ MAX_CANDIDATES_PER_SOURCE = 50
 # Batas pengaman keras untuk konfigurasi operasional.
 MAX_CONFIGURED_ARTICLES_PER_SOURCE = 50
 MAX_CONFIGURED_CANDIDATES_PER_SOURCE = 500
-
+MAX_SITEMAP_DEPTH = 5
+MAX_RSS_PAGES = 10
+MAX_HOMEPAGE_DISCOVERY_PAGES = 20
+MAX_HOMEPAGE_DISCOVERY_DEPTH = 2
 
 # ==========================================================
 # URL DAN IDENTITAS ARTIKEL
 # ==========================================================
 
+
 def normalize_url(url):
-    """Membersihkan URL untuk mengurangi duplikasi."""
+    """
+    Menormalkan URL untuk identitas artikel dan deduplikasi.
+
+    Aturan:
+    - Skema dan hostname menjadi huruf kecil.
+    - Trailing slash dihilangkan, kecuali pada root.
+    - Fragment dihilangkan.
+    - Parameter pelacakan tertentu dihilangkan.
+    - Query bermakna, urutan, parameter berulang, dan nilai kosong dipertahankan.
+    - Path dan parameter path tidak diubah.
+    """
 
     parsed = urlparse(url)
 
@@ -69,7 +86,10 @@ def normalize_url(url):
 
     query = [
         (key, value)
-        for key, value in parse_qsl(parsed.query)
+        for key, value in parse_qsl(
+            parsed.query,
+            keep_blank_values=True,
+        )
         if key.lower() not in ignored_params
     ]
 
@@ -77,7 +97,7 @@ def normalize_url(url):
         parsed.scheme.lower(),
         parsed.netloc.lower(),
         parsed.path.rstrip("/") or "/",
-        "",
+        parsed.params,
         urlencode(query),
         "",
     ))
@@ -147,47 +167,60 @@ def is_content_hash_integrity_error(exc):
 # TANGGAL
 # ==========================================================
 
+
+WIB = ZoneInfo("Asia/Jakarta")
+
+
 def parse_date(value):
     """
-    Mengubah tanggal dari website menjadi datetime UTC tanpa timezone.
+    Mengubah tanggal publikasi menjadi UTC naive.
 
-    Catatan:
-    Konversi ini dipertahankan sesuai implementasi sebelumnya.
-    Penyelarasan semantik timezone dan tanggal lokal akan ditangani
-    pada tahap NC3, bukan pada perubahan NC1 ini.
+    Kebijakan:
+    - Timestamp dengan timezone: konversi ke UTC.
+    - Timestamp tanpa timezone: anggap sebagai WIB,
+      kemudian konversi ke UTC.
+    - Hasil disimpan sebagai datetime naive untuk
+      kompatibilitas dengan kolom DateTime database.
     """
-
     if not value:
         return None
 
     try:
         result = date_parser.parse(str(value))
 
-        if result.tzinfo:
-            result = result.astimezone(timezone.utc).replace(tzinfo=None)
+        if result.tzinfo is None:
+            result = result.replace(tzinfo=WIB)
 
-        return result
+        return result.astimezone(timezone.utc).replace(
+            tzinfo=None
+        )
 
     except (ValueError, TypeError, OverflowError):
         return None
 
+def _wib_day_start_utc(day):
+    """
+    Mengubah awal hari kalender WIB menjadi UTC naive.
+    """
+    return (
+        datetime.combine(day, datetime_time.min)
+        .replace(tzinfo=WIB)
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+    )
 
 def is_date_in_range(value, date_from, date_to):
     """
-    Memeriksa tanggal terhadap rentang CollectionRun.
-
-    Tidak mengubah timezone atau menafsirkan ulang tanggal.
-    Jika tipe tanggal tidak kompatibel, hasil dianggap tidak diketahui.
+    Memeriksa tanggal dalam rentang UTC:
+    batas awal inklusif, batas akhir eksklusif.
     """
-
     if value is None:
         return False
 
     try:
-        return date_from <= value <= date_to
+        return date_from <= value < date_to
     except (TypeError, ValueError):
         return False
-
 
 def is_same_domain(url, base_url):
     return (
@@ -435,6 +468,9 @@ def discover_sitemaps(client, base_url, robots):
     return list(dict.fromkeys(candidates))
 
 
+
+
+
 def collect_sitemap_urls(
     client,
     sitemap_url,
@@ -443,14 +479,32 @@ def collect_sitemap_urls(
     depth=0,
     max_urls=None,
     operational_config=None,
+    _visited_sitemaps=None,
+    _scan_state=None,
 ):
     """Membaca sitemap/index dengan validasi host, DNS publik, dan redirect."""
 
-    if depth > 2:
+    if depth > MAX_SITEMAP_DEPTH:
         return []
 
     if max_urls is not None and max_urls <= 0:
         return []
+
+    if _visited_sitemaps is None:
+        _visited_sitemaps = set()
+
+    if _scan_state is None:
+        _scan_state = {"count": 0}
+
+    sitemap_url = sitemap_url.strip()
+
+    if not sitemap_url or sitemap_url in _visited_sitemaps:
+        return []
+
+    if _scan_state["count"] >= MAX_CONFIGURED_CANDIDATES_PER_SOURCE:
+        return []
+
+    _visited_sitemaps.add(sitemap_url)
 
     if not robots.can_fetch(USER_AGENT, sitemap_url):
         return []
@@ -471,20 +525,17 @@ def collect_sitemap_urls(
     soup = BeautifulSoup(response.content, "xml")
     results = []
 
-    # Sitemap index.
+    # Sitemap index: semua anak berbagi anggaran pemindaian.
     for sitemap in soup.find_all("sitemap"):
         loc = sitemap.find("loc")
 
         if not loc or not loc.text:
             continue
 
-        remaining = (
-            None
-            if max_urls is None
-            else max_urls - len(results)
-        )
-
-        if remaining is not None and remaining <= 0:
+        if (
+            _scan_state["count"]
+            >= MAX_CONFIGURED_CANDIDATES_PER_SOURCE
+        ):
             break
 
         results.extend(
@@ -494,13 +545,21 @@ def collect_sitemap_urls(
                 base_url,
                 robots,
                 depth + 1,
-                max_urls=remaining,
+                max_urls=None,
                 operational_config=operational_config,
+                _visited_sitemaps=_visited_sitemaps,
+                _scan_state=_scan_state,
             )
         )
 
     # Sitemap biasa.
     for item in soup.find_all("url"):
+        if (
+            _scan_state["count"]
+            >= MAX_CONFIGURED_CANDIDATES_PER_SOURCE
+        ):
+            break
+
         loc = item.find("loc")
 
         if not loc or not loc.text:
@@ -523,8 +582,16 @@ def collect_sitemap_urls(
             "date_source": "sitemap_lastmod",
         })
 
-        if max_urls is not None and len(results) >= max_urls:
-            break
+        _scan_state["count"] += 1
+
+    # Hanya pemanggilan awal yang menerapkan batas hasil.
+    results.sort(
+        key=lambda item: item.get("date") or datetime.min,
+        reverse=True,
+    )
+
+    if depth == 0 and max_urls is not None:
+        results = results[:max_urls]
 
     return results
 
@@ -533,8 +600,13 @@ def collect_sitemap_urls(
 # RSS / ATOM DISCOVERY
 # ==========================================================
 
-def discover_rss_urls(client, base_url):
-    """Mencari RSS melalui permintaan homepage yang tervalidasi."""
+def discover_rss_urls(client, base_url, homepage_html=None):
+    """
+    Mencari alamat RSS/Atom melalui homepage.
+
+    Jika homepage_html diberikan, gunakan HTML tersebut tanpa
+    melakukan request homepage ulang.
+    """
 
     candidates = [
         urljoin(base_url, "/feed"),
@@ -546,24 +618,31 @@ def discover_rss_urls(client, base_url):
     ]
 
     try:
-        host = urlparse(base_url).hostname
+        if homepage_html is None:
+            host = urlparse(base_url).hostname
 
-        response = validation_safe_get(
-            client,
-            base_url,
-            host,
-        )
-        response.raise_for_status()
+            response = validation_safe_get(
+                client,
+                base_url,
+                host,
+            )
+            response.raise_for_status()
 
-        soup = BeautifulSoup(response.text, "html.parser")
+            homepage_html = response.text
 
-        for link in soup.find_all("link", href=True):
-            feed_type = link.get("type", "").lower()
+        if homepage_html:
+            soup = BeautifulSoup(
+                homepage_html,
+                "html.parser",
+            )
 
-            if "rss" in feed_type or "atom" in feed_type:
-                candidates.append(
-                    urljoin(base_url, link["href"])
-                )
+            for link in soup.find_all("link", href=True):
+                feed_type = link.get("type", "").lower()
+
+                if "rss" in feed_type or "atom" in feed_type:
+                    candidates.append(
+                        urljoin(base_url, link["href"])
+                    )
 
     except (httpx.HTTPError, ValueError):
         pass
@@ -571,64 +650,147 @@ def discover_rss_urls(client, base_url):
     return list(dict.fromkeys(candidates))
 
 
-def collect_rss_urls(client, feed_urls, base_url, robots):
-    """Mengambil RSS/Atom setelah validasi URL dan redirect."""
+
+def collect_rss_urls(
+    client,
+    feed_urls,
+    base_url,
+    robots,
+    max_pages=MAX_RSS_PAGES,
+    max_candidates=MAX_CONFIGURED_CANDIDATES_PER_SOURCE,
+):
+    """Mengambil RSS/Atom termasuk pagination rel=next."""
+
+    if max_pages <= 0 or max_candidates <= 0:
+        return []
+
+    max_candidates = min(
+        max_candidates,
+        MAX_CONFIGURED_CANDIDATES_PER_SOURCE,
+    )
 
     results = []
+    visited_feeds = set()
+    host = urlparse(base_url).hostname
 
-    for feed_url in feed_urls:
-        if not robots.can_fetch(USER_AGENT, feed_url):
-            continue
+    # Batas halaman berlaku global untuk seluruh feed sumber.
+    pages_fetched = 0
 
-        try:
-            host = urlparse(base_url).hostname
+    for initial_feed_url in feed_urls:
+        if pages_fetched >= max_pages:
+            break
 
-            response = validation_safe_get(
-                client,
-                feed_url,
-                host,
-            )
-            response.raise_for_status()
+        current_feed_url = initial_feed_url
 
-            feed = feedparser.parse(response.content)
+        while (
+            current_feed_url
+            and pages_fetched < max_pages
+            and len(results) < max_candidates
+        ):
+            current_feed_url = current_feed_url.strip()
 
-            if not feed.entries:
-                continue
+            if not current_feed_url:
+                break
 
-            for entry in feed.entries:
-                article_url = entry.get("link")
+            if current_feed_url in visited_feeds:
+                break
 
-                if not article_url:
-                    continue
+            if not is_same_domain(current_feed_url, base_url):
+                break
 
-                article_url = urljoin(base_url, article_url)
+            visited_feeds.add(current_feed_url)
 
-                if not is_same_domain(article_url, base_url):
-                    continue
+            if not robots.can_fetch(USER_AGENT, current_feed_url):
+                break
 
-                published = entry.get("published")
-                updated = entry.get("updated")
+            try:
+                response = validation_safe_get(
+                    client,
+                    current_feed_url,
+                    host,
+                )
+                response.raise_for_status()
 
-                results.append({
-                    "url": article_url,
-                    "title": entry.get("title"),
-                    "date": parse_date(published),
-                    "updated_date": parse_date(updated),
-                    "date_source": (
-                        "rss_published"
-                        if published
-                        else "rss_updated"
-                        if updated
-                        else None
-                    ),
-                })
+                feed = feedparser.parse(response.content)
+                pages_fetched += 1
 
-        except Exception as exc:
-            logger.warning(
-                "RSS gagal %s: %s",
-                feed_url,
-                exc,
-            )
+                for entry in feed.entries:
+                    if len(results) >= max_candidates:
+                        break
+
+                    article_url = entry.get("link")
+
+                    if not article_url:
+                        continue
+
+                    article_url = urljoin(
+                        current_feed_url,
+                        article_url,
+                    )
+
+                    if not is_same_domain(article_url, base_url):
+                        continue
+
+                    published = entry.get("published")
+                    updated = entry.get("updated")
+
+                    results.append({
+                        "url": article_url,
+                        "title": entry.get("title"),
+                        "date": parse_date(published),
+                        "updated_date": parse_date(updated),
+                        "date_source": (
+                            "rss_published"
+                            if published
+                            else "rss_updated"
+                            if updated
+                            else None
+                        ),
+                    })
+
+                # Cari tautan pagination rel=next.
+                feed_info = getattr(feed, "feed", None)
+
+                if isinstance(feed_info, dict):
+                    feed_links = feed_info.get("links", [])
+                else:
+                    feed_links = getattr(
+                        feed_info,
+                        "links",
+                        [],
+                    )
+
+                next_url = None
+
+                for link in feed_links:
+                    if not isinstance(link, dict):
+                        continue
+
+                    if link.get("rel", "").lower() != "next":
+                        continue
+
+                    href = link.get("href")
+
+                    if href:
+                        candidate_next = urljoin(
+                            current_feed_url,
+                            href,
+                        )
+
+                        if is_same_domain(candidate_next, base_url):
+                            next_url = candidate_next
+
+                    break
+
+                current_feed_url = next_url
+
+            except Exception as exc:
+                logger.warning(
+                    "RSS gagal %s: %s",
+                    current_feed_url,
+                    exc,
+                )
+                break
 
     return results
 
@@ -636,19 +798,20 @@ def collect_rss_urls(client, feed_urls, base_url, robots):
 # ==========================================================
 # HOMEPAGE DISCOVERY
 # ==========================================================
-
 def collect_homepage_urls(
     client,
     base_url,
     robots,
     max_urls=MAX_CANDIDATES_PER_SOURCE,
     operational_config=None,
+    homepage_html=None,
 ):
     """
-    Discover article links from homepage.
+    Discover article links through homepage, categories,
+    archives, and pagination using bounded breadth-first traversal.
 
-    Hanya URL same-host, public HTTP(S), dan diizinkan robots.txt
-    yang dapat dikembalikan.
+    Jika homepage_html diberikan, gunakan HTML tersebut tanpa
+    melakukan request homepage ulang.
     """
 
     if max_urls <= 0:
@@ -660,64 +823,159 @@ def collect_homepage_urls(
     if not host:
         return []
 
-    try:
-        response = validation_safe_get(
-            client,
-            base_url,
-            host,
-        )
-        response.raise_for_status()
-
-    except Exception as exc:
-        logger.warning(
-            "Homepage discovery gagal %s: %s",
-            base_url,
-            exc,
-        )
-        return []
-
-    discovered = _extract_homepage_article_urls(
-        response.text,
-        base_url,
-        host,
-        limit=max_urls,
-    )
-
-    results = []
-
-    for article_url in discovered:
+    # Ambil homepage hanya jika HTML belum tersedia.
+    if homepage_html is None:
         try:
-            validate_public_url(
-                article_url,
-                allowed_host=host,
-                resolve_dns=False,
+            response = validation_safe_get(
+                client,
+                base_url,
+                host,
             )
+            response.raise_for_status()
 
-            if not robots.can_fetch(USER_AGENT, article_url):
-                continue
-
-            if is_non_article_url(
-                article_url,
-                operational_config,
-            ):
-                continue
-
-            results.append({
-                "url": article_url,
-                "title": None,
-                "date": None,
-                "date_source": "homepage",
-            })
+            homepage_html = response.text
 
         except Exception as exc:
-            logger.info(
-                "URL homepage dilewati %s: %s",
-                article_url,
+            logger.warning(
+                "Homepage discovery gagal %s: %s",
+                base_url,
                 exc,
             )
+            return []
 
-        if len(results) >= max_urls:
+    if not homepage_html:
+        return []
+
+    # Homepage sudah diambil; gunakan HTML yang tersedia.
+    queue = [(base_url, homepage_html, 0)]
+
+    visited_pages = {
+        base_url.rstrip("/")
+    }
+
+    visited_articles = set()
+
+    results = []
+    pages_fetched = 1
+
+    while (
+        queue
+        and pages_fetched <= MAX_HOMEPAGE_DISCOVERY_PAGES
+    ):
+        page_url, page_html, depth = queue.pop(0)
+
+        # 1. Ekstraksi kandidat artikel.
+        article_urls = _extract_homepage_article_urls(
+            page_html,
+            page_url,
+            host,
+            limit=max_urls - len(results),
+        )
+
+        for article_url in article_urls:
+            normalized = article_url.rstrip("/")
+
+            if normalized in visited_articles:
+                continue
+
+            visited_articles.add(normalized)
+
+            try:
+                validate_public_url(
+                    article_url,
+                    allowed_host=host,
+                    resolve_dns=False,
+                )
+
+                if not robots.can_fetch(
+                    USER_AGENT,
+                    article_url,
+                ):
+                    continue
+
+                if is_non_article_url(
+                    article_url,
+                    operational_config,
+                ):
+                    continue
+
+                results.append({
+                    "url": article_url,
+                    "title": None,
+                    "date": None,
+                    "date_source": "homepage",
+                })
+
+            except Exception as exc:
+                logger.info(
+                    "URL homepage dilewati %s: %s",
+                    article_url,
+                    exc,
+                )
+
+            if len(results) >= max_urls:
+                return results
+
+        # 2. Jangan memperdalam traversal melewati batas.
+        if depth >= MAX_HOMEPAGE_DISCOVERY_DEPTH:
+            continue
+
+        if pages_fetched >= MAX_HOMEPAGE_DISCOVERY_PAGES:
             break
+
+        # 3. Temukan halaman kategori, arsip, dan pagination.
+        discovery_links = _extract_homepage_discovery_links(
+            page_html,
+            page_url,
+            host,
+            limit=MAX_HOMEPAGE_DISCOVERY_PAGES,
+        )
+
+        for discovery_url in discovery_links:
+            normalized = discovery_url.rstrip("/")
+
+            if normalized in visited_pages:
+                continue
+
+            if pages_fetched >= MAX_HOMEPAGE_DISCOVERY_PAGES:
+                break
+
+            visited_pages.add(normalized)
+
+            try:
+                validate_public_url(
+                    discovery_url,
+                    allowed_host=host,
+                    resolve_dns=False,
+                )
+
+                if not robots.can_fetch(
+                    USER_AGENT,
+                    discovery_url,
+                ):
+                    continue
+
+                page_response = validation_safe_get(
+                    client,
+                    discovery_url,
+                    host,
+                )
+                page_response.raise_for_status()
+
+                pages_fetched += 1
+
+                queue.append((
+                    discovery_url,
+                    page_response.text,
+                    depth + 1,
+                ))
+
+            except Exception as exc:
+                logger.info(
+                    "Halaman discovery dilewati %s: %s",
+                    discovery_url,
+                    exc,
+                )
 
     return results
 
@@ -815,6 +1073,172 @@ def extract_published_date(html):
 
     return None
 
+def extract_canonical_url(html, article_url):
+    """
+    Mengambil URL canonical dari HTML artikel.
+
+    Canonical hanya diterima jika:
+    - Menggunakan HTTP atau HTTPS.
+    - Host sama persis dengan host URL artikel.
+    - Tidak menggunakan kredensial URL.
+    - Port termasuk port yang diizinkan.
+
+    Tidak melakukan request ke URL canonical.
+    Mengembalikan None jika canonical tidak ada atau tidak valid.
+    """
+
+    try:
+        soup = BeautifulSoup(html, "html.parser")
+
+        canonical_tag = soup.find(
+            "link",
+            rel=lambda value: (
+                value
+                and "canonical" in [
+                    item.lower() for item in (
+                        value if isinstance(value, list) else value.split()
+                    )
+                ]
+            ),
+        )
+
+        if not canonical_tag:
+            return None
+
+        href = canonical_tag.get("href")
+
+        if not href or not href.strip():
+            return None
+
+        canonical_url = urljoin(article_url, href.strip())
+        article_host = urlparse(article_url).hostname
+
+        validate_public_url(
+            canonical_url,
+            allowed_host=article_host,
+            resolve_dns=False,
+        )
+
+        return normalize_url(canonical_url)
+
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _extract_semantic_article_content(html):
+    """
+    Mengambil teks artikel hanya dari elemen semantik article/main.
+    Tidak menggunakan seluruh body sebagai fallback.
+    """
+
+    if not html or not isinstance(html, str):
+        return None
+
+    try:
+        soup = BeautifulSoup(html, "html.parser")
+
+        excluded_tags = {
+            "nav",
+            "header",
+            "footer",
+            "aside",
+            "form",
+            "script",
+            "style",
+            "noscript",
+            "iframe",
+            "button",
+            "input",
+            "select",
+            "textarea",
+        }
+
+        excluded_markers = (
+            "menu",
+            "navigation",
+            "navbar",
+            "breadcrumb",
+            "footer",
+            "header",
+            "sidebar",
+            "advertisement",
+            "advert",
+            "related",
+            "recommend",
+            "social",
+            "share",
+            "comment",
+            "popup",
+            "modal",
+        )
+
+        containers = soup.find_all("article")
+
+        if not containers:
+            containers = soup.find_all("main")
+
+        if not containers:
+            return None
+
+        extracted = []
+
+        for container in containers:
+            candidate = BeautifulSoup(
+                str(container),
+                "html.parser",
+            )
+
+            for element in candidate.find_all(excluded_tags):
+                element.decompose()
+
+            for element in candidate.find_all(True):
+                markers = " ".join(
+                    [
+                        str(element.get("id", "")),
+                        " ".join(element.get("class", [])),
+                    ]
+                ).lower()
+
+                if any(marker in markers for marker in excluded_markers):
+                    element.decompose()
+
+            text = candidate.get_text(" ", strip=True)
+
+            if text:
+                extracted.append(text)
+
+        content = "\n\n".join(extracted).strip()
+
+        return content or None
+
+    except Exception:
+        logger.exception(
+            "Gagal mengambil fallback konten dari elemen semantik."
+        )
+        return None
+
+
+def _get_validated_article_content(article):
+    """
+    Mengambil konten artikel yang valid dan menghapus whitespace
+    di awal maupun akhir.
+    """
+
+    if not isinstance(article, dict):
+        return None
+
+    content = article.get("content")
+
+    if not isinstance(content, str):
+        return None
+
+    content = content.strip()
+
+    if not content:
+        return None
+
+    return content
+
 
 # ==========================================================
 # EKSTRAKSI ARTIKEL
@@ -865,17 +1289,50 @@ def extract_article(client, url, max_attempts=3):
     if downloaded is None:
         return None
 
-    content = trafilatura.extract(
-        downloaded,
-        include_comments=False,
-        include_tables=True,
-        favor_precision=True,
-    )
+    try:
+        content = trafilatura.extract(
+            downloaded,
+            include_comments=False,
+            include_tables=True,
+            favor_precision=True,
+        )
+    except Exception:
+        logger.warning(
+            "Ekstraksi konten dengan Trafilatura gagal: %s",
+            url,
+            exc_info=True,
+        )
+        content = None
 
-    metadata = trafilatura.extract_metadata(downloaded)
+    try:
+        metadata = trafilatura.extract_metadata(downloaded)
+    except Exception:
+        logger.warning(
+            "Ekstraksi metadata dengan Trafilatura gagal: %s",
+            url,
+            exc_info=True,
+        )
+        metadata = None
 
-    if not content:
+    extraction_method = "trafilatura"
+
+    if not content or not content.strip():
+        logger.info(
+            "Menggunakan fallback ekstraksi semantik: %s",
+            url,
+        )
+        content = _extract_semantic_article_content(downloaded)
+        extraction_method = "semantic_fallback"
+
+    if not content or not content.strip():
         return None
+
+    content = content.strip()
+
+    canonical_url = extract_canonical_url(
+        downloaded,
+        url,
+    )
 
     return {
         "title": metadata.title if metadata else None,
@@ -883,6 +1340,8 @@ def extract_article(client, url, max_attempts=3):
         "author": metadata.author if metadata else None,
         "published_at": extract_published_date(downloaded),
         "description": metadata.description if metadata else None,
+        "canonical_url": canonical_url,
+        "extraction_method": extraction_method,
     }
 
 
@@ -947,15 +1406,17 @@ def _merge_candidates(candidates):
 
         existing_item = unique_candidates[normalized]
 
-        # RSS published diprioritaskan sebagai petunjuk publikasi.
+        # RSS published pertama menjadi sumber tanggal publikasi utama.
+        # RSS published berikutnya tidak boleh menimpanya.
         if (
-            item.get("date_source") == "rss_published"
+            existing_item.get("date_source") != "rss_published"
+            and item.get("date_source") == "rss_published"
             and item.get("date") is not None
         ):
             existing_item["date"] = item["date"]
             existing_item["date_source"] = "rss_published"
 
-        # Sitemap lastmod hanya dipakai jika belum ada petunjuk tanggal.
+        # Sitemap lastmod hanya menjadi fallback.
         elif (
             existing_item.get("date") is None
             and item.get("date_source") == "sitemap_lastmod"
@@ -974,11 +1435,16 @@ def _merge_candidates(candidates):
     return list(unique_candidates.values())
 
 
-def _article_extra_metadata():
-    return json.dumps({
+def _article_extra_metadata(extraction_method=None):
+    metadata = {
         "collector": "GPR Media Intelligence",
         "version": "1.0",
-    })
+    }
+
+    if extraction_method:
+        metadata["extraction_method"] = extraction_method
+
+    return json.dumps(metadata)
 
 
 def _record_collection_outcome(outcomes, category, amount=1):
@@ -989,6 +1455,7 @@ def _persist_failed_collection_run(
     run_id,
     error_message,
     primary_db=None,
+    observability_data=None,
 ):
     """
     Mencoba menandai CollectionRun sebagai failed menggunakan sesi baru.
@@ -1005,14 +1472,19 @@ def _persist_failed_collection_run(
         recovery_db = SessionLocal()
         is_primary_session = recovery_db is primary_db
 
+        update_values = {
+            "status": "failed",
+            "error_message": str(error_message)[:2000],
+            "finished_at": datetime.now(timezone.utc),
+        }
+
+        if observability_data is not None:
+            update_values["observability_data"] = observability_data
+
         recovery_db.query(CollectionRun).filter(
             CollectionRun.id == run_id
         ).update(
-            {
-                "status": "failed",
-                "error_message": str(error_message)[:2000],
-                "finished_at": datetime.now(timezone.utc),
-            },
+            update_values,
             synchronize_session=False,
         )
 
@@ -1104,6 +1576,10 @@ def collect_articles(date_from, date_to, source_ids=None):
     failure_details = []
     outcomes = {}
 
+    source_stats = {}
+    current_source_id = None
+    observability_data = None
+
     def record_failure(source_name, article_url, stage, reason):
         """Mencatat kegagalan pemrosesan artikel."""
 
@@ -1122,23 +1598,55 @@ def collect_articles(date_from, date_to, source_ids=None):
             "processing_failures",
         )
 
-    def record_skip(category):
+        if current_source_id in source_stats:
+            stats = source_stats[current_source_id]
+            stats["articles_failed"] += 1
+
+            source_outcomes = stats["outcomes"]
+            source_outcomes["processing_failures"] = (
+                source_outcomes.get("processing_failures", 0) + 1
+            )
+
+    def record_outcome(category):
+        """Mencatat hasil pemrosesan secara global dan per sumber."""
+
         _record_collection_outcome(outcomes, category)
+
+        if current_source_id in source_stats:
+            source_outcomes = source_stats[
+                current_source_id
+            ]["outcomes"]
+
+            source_outcomes[category] = (
+                source_outcomes.get(category, 0) + 1
+            )
+
+    def record_skip(category):
+        """Mencatat artikel yang dilewati, bukan sebagai kegagalan."""
+
+        record_outcome(category)
+
+        if (
+            current_source_id in source_stats
+            and "duplicate" in category
+        ):
+            source_stats[current_source_id][
+                "duplicates_skipped"
+            ] += 1
 
     try:
         # --------------------------------------------------
         # 1. Membuat CollectionRun
         # --------------------------------------------------
 
+        range_start_utc = _wib_day_start_utc(date_from)
+        range_end_utc = _wib_day_start_utc(
+            date_to + timedelta(days=1)
+        )
+
         run = CollectionRun(
-            date_from=datetime.combine(
-                date_from,
-                datetime_time.min,
-            ),
-            date_to=datetime.combine(
-                date_to,
-                datetime_time.max,
-            ),
+            date_from=range_start_utc,
+            date_to=range_end_utc,
             status="running",
         )
 
@@ -1177,6 +1685,18 @@ def collect_articles(date_from, date_to, source_ids=None):
             source.id: 0
             for source in sources
         }
+        source_stats = {
+            source.id: {
+                "source_id": source.id,
+                "source": source.name,
+                "candidates_found": 0,
+                "articles_saved": 0,
+                "articles_failed": 0,
+                "duplicates_skipped": 0,
+                "outcomes": {},
+            }
+            for source in sources
+        }
 
         # --------------------------------------------------
         # 3. Pemrosesan sumber
@@ -1190,6 +1710,8 @@ def collect_articles(date_from, date_to, source_ids=None):
         ) as client:
 
             for source in sources:
+                current_source_id = source.id
+
                 base_url = source.base_url.rstrip("/") + "/"
 
                 operational_config = _source_operational_config(source)
@@ -1236,15 +1758,13 @@ def collect_articles(date_from, date_to, source_ids=None):
                     )
 
                     sitemap_candidates = []
+                    visited_sitemaps = set()
+                    sitemap_scan_state = {"count": 0}
+                    sitemap_scan_limit = MAX_CONFIGURED_CANDIDATES_PER_SOURCE
 
                     for sitemap_url in sitemap_urls:
-                        remaining = (
-                            None
-                            if sitemap_candidate_limit is None
-                            else sitemap_candidate_limit - len(sitemap_candidates)
-                        )
-
-                        if remaining is not None and remaining <= 0:
+                        remaining = sitemap_scan_limit - len(sitemap_candidates)
+                        if remaining <= 0:
                             break
 
                         discovered = collect_sitemap_urls(
@@ -1254,40 +1774,32 @@ def collect_articles(date_from, date_to, source_ids=None):
                             robots,
                             max_urls=remaining,
                             operational_config=operational_config,
+                            _visited_sitemaps=visited_sitemaps,
+                            _scan_state=sitemap_scan_state,
                         )
-
                         sitemap_candidates.extend(discovered)
+
+                    # Tentukan batas hasil akhir.
+                    sitemap_result_limit = (
+                        sitemap_candidate_limit
+                        if sitemap_candidate_limit is not None
+                        else max_candidates_per_source
+                    )
+
+                    # Prioritaskan lastmod terbaru sebelum menerapkan batas hasil.
+                    sitemap_candidates.sort(
+                        key=lambda item: item.get("date") or datetime.min,
+                        reverse=True,
+                    )
+
+                    sitemap_candidates = sitemap_candidates[:sitemap_result_limit]
 
                     candidates.extend(sitemap_candidates)
 
                     # --------------------------------------
-                    # 3B. RSS discovery
+                    # 3B. Menentukan metode discovery
                     # --------------------------------------
 
-                    rss_candidates = []
-
-                    if rss_enabled:
-                        rss_urls = discover_rss_urls(
-                            client,
-                            base_url,
-                        )
-
-                        rss_candidates = collect_rss_urls(
-                            client,
-                            rss_urls,
-                            base_url,
-                            robots,
-                        )
-
-                        candidates.extend(rss_candidates)
-
-                    # --------------------------------------
-                    # 3C. Homepage discovery
-                    # --------------------------------------
-
-                    # Homepage bukan lagi fallback eksklusif.
-                    # Jika hasil validasi mendukung homepage discovery,
-                    # kandidat homepage digabungkan dengan sitemap/RSS.
                     discovery_methods = validation_config.get(
                         "discovery_methods",
                         [],
@@ -1301,6 +1813,63 @@ def collect_articles(date_from, date_to, source_ids=None):
                         or "homepage" in discovery_methods
                     )
 
+                    # --------------------------------------
+                    # 3C. Mengambil homepage satu kali
+                    # --------------------------------------
+
+                    homepage_html = None
+
+                    if rss_enabled or homepage_enabled:
+                        try:
+                            host = urlparse(base_url).hostname
+
+                            homepage_response = validation_safe_get(
+                                client,
+                                base_url,
+                                host,
+                            )
+                            homepage_response.raise_for_status()
+
+                            homepage_html = homepage_response.text
+
+                        except Exception as exc:
+                            # Tandai bahwa request sudah dicoba.
+                            # Fungsi discovery tidak perlu mengulangnya.
+                            homepage_html = ""
+
+                            logger.warning(
+                                "Pengambilan homepage untuk discovery "
+                                "gagal %s: %s",
+                                base_url,
+                                exc,
+                            )
+
+                    # --------------------------------------
+                    # 3D. RSS discovery
+                    # --------------------------------------
+
+                    rss_candidates = []
+
+                    if rss_enabled:
+                        rss_urls = discover_rss_urls(
+                            client,
+                            base_url,
+                            homepage_html=homepage_html,
+                        )
+
+                        rss_candidates = collect_rss_urls(
+                            client,
+                            rss_urls,
+                            base_url,
+                            robots,
+                        )
+
+                        candidates.extend(rss_candidates)
+
+                    # --------------------------------------
+                    # 3E. Homepage discovery
+                    # --------------------------------------
+
                     homepage_candidates = []
 
                     if homepage_enabled:
@@ -1310,6 +1879,7 @@ def collect_articles(date_from, date_to, source_ids=None):
                             robots,
                             max_urls=max_candidates_per_source,
                             operational_config=operational_config,
+                            homepage_html=homepage_html,
                         )
 
                         candidates.extend(homepage_candidates)
@@ -1321,6 +1891,8 @@ def collect_articles(date_from, date_to, source_ids=None):
                     candidates = _merge_candidates(candidates)
 
                     run.articles_found += len(candidates)
+                    if source.id in source_stats:
+                        source_stats[source.id]["candidates_found"] += len(candidates)
 
                     # --------------------------------------
                     # 3E. Validasi URL dan robots.txt
@@ -1475,6 +2047,24 @@ def collect_articles(date_from, date_to, source_ids=None):
                                 )
                                 continue
 
+                            # Gunakan canonical dari HTML jika tersedia.
+                            # Jika tidak, pertahankan URL kandidat yang sudah dinormalisasi.
+                            canonical_url = (
+                                article.get("canonical_url")
+                                or normalize_url(article_url)
+                            )
+
+                            # Periksa canonical hasil ekstraksi sebelum menyimpan artikel.
+                            existing = db.query(NewsArticle).filter(
+                                NewsArticle.source_id == source.id,
+                                NewsArticle.canonical_url == canonical_url,
+                            ).first()
+
+                            if existing:
+                                run.duplicates_skipped += 1
+                                record_skip("canonical_url_duplicate_after_extraction")
+                                continue
+
                             # Metadata halaman tetap menjadi prioritas.
                             published_at = article.get("published_at")
 
@@ -1530,9 +2120,9 @@ def collect_articles(date_from, date_to, source_ids=None):
                                 )
                                 continue
 
-                            content = article.get("content")
+                            content = _get_validated_article_content(article)
 
-                            if not content or not content.strip():
+                            if content is None:
                                 record_failure(
                                     source.name,
                                     article_url,
@@ -1544,7 +2134,6 @@ def collect_articles(date_from, date_to, source_ids=None):
                                 )
                                 continue
 
-                            content = content.strip()
                             content_hash = generate_content_hash(content)
 
                             existing_content = find_existing_content(
@@ -1578,13 +2167,16 @@ def collect_articles(date_from, date_to, source_ids=None):
                                 published_at=published_at,
                                 content_hash=content_hash,
                                 status="collected",
-                                extra_metadata=_article_extra_metadata(),
+                                extra_metadata=_article_extra_metadata(
+                                    article.get("extraction_method")
+                                ),
                             )
 
                             db.add(new_article)
                             db.commit()
 
                             run.articles_saved += 1
+                            source_stats[source.id]["articles_saved"] += 1
                             saved_by_source[source.id] += 1
 
                         except (
@@ -1600,10 +2192,7 @@ def collect_articles(date_from, date_to, source_ids=None):
                                 "item": item,
                             })
 
-                            _record_collection_outcome(
-                                outcomes,
-                                "queued_for_retry",
-                            )
+                            record_outcome("queued_for_retry")
 
                             logger.warning(
                                 (
@@ -1698,6 +2287,7 @@ def collect_articles(date_from, date_to, source_ids=None):
             ) as retry_client:
 
                 for retry_item in retry_queue:
+                    current_source_id = retry_item["source_id"]
                     source = None
 
                     article_url = retry_item["article_url"]
@@ -1805,6 +2395,23 @@ def collect_articles(date_from, date_to, source_ids=None):
                             )
                             continue
 
+                        # Gunakan canonical dari HTML jika tersedia.
+                        canonical_url = (
+                            article.get("canonical_url")
+                            or normalize_url(article_url)
+                        )
+
+                        # Periksa canonical hasil ekstraksi sebelum menyimpan artikel.
+                        existing = db.query(NewsArticle).filter(
+                            NewsArticle.source_id == source.id,
+                            NewsArticle.canonical_url == canonical_url,
+                        ).first()
+
+                        if existing:
+                            run.duplicates_skipped += 1
+                            record_skip("retry_canonical_duplicate_after_extraction")
+                            continue
+
                         published_at = article.get("published_at")
 
                         if (
@@ -1849,9 +2456,9 @@ def collect_articles(date_from, date_to, source_ids=None):
                             )
                             continue
 
-                        content = article.get("content")
+                        content = _get_validated_article_content(article)
 
-                        if not content or not content.strip():
+                        if content is None:
                             record_failure(
                                 source.name,
                                 article_url,
@@ -1863,7 +2470,6 @@ def collect_articles(date_from, date_to, source_ids=None):
                             )
                             continue
 
-                        content = content.strip()
                         content_hash = generate_content_hash(content)
 
                         existing_content = find_existing_content(
@@ -1888,7 +2494,9 @@ def collect_articles(date_from, date_to, source_ids=None):
                             published_at=published_at,
                             content_hash=content_hash,
                             status="collected",
-                            extra_metadata=_article_extra_metadata(),
+                            extra_metadata=_article_extra_metadata(
+                                article.get("extraction_method")
+                            ),
                         )
 
                         db.add(new_article)
@@ -1896,11 +2504,11 @@ def collect_articles(date_from, date_to, source_ids=None):
 
                         run.articles_saved += 1
                         saved_by_source[source.id] += 1
+                        source_stats[source.id][
+                            "articles_saved"
+                        ] += 1
 
-                        _record_collection_outcome(
-                            outcomes,
-                            "retry_saved",
-                        )
+                        record_outcome("retry_saved")
 
                         logger.info(
                             "Retry berhasil menyimpan artikel: %s",
@@ -1985,6 +2593,43 @@ def collect_articles(date_from, date_to, source_ids=None):
                 try:
                     run.finished_at = datetime.now(timezone.utc)
 
+                    # --------------------------------------
+                    # Membuat data observabilitas NC7.2.2
+                    # --------------------------------------
+
+                    observability_payload = {
+                        "schema_version": 1,
+                        "summary": {
+                            "sources_checked": (
+                                run.sources_checked or 0
+                            ),
+                            "candidates_found": (
+                                run.articles_found or 0
+                            ),
+                            "articles_saved": (
+                                run.articles_saved or 0
+                            ),
+                            "duplicates_skipped": (
+                                run.duplicates_skipped or 0
+                            ),
+                            "articles_failed": (
+                                run.articles_failed or 0
+                            ),
+                        },
+                        "outcomes": dict(outcomes),
+                        "source_stats": list(
+                            source_stats.values()
+                        ),
+                        "failure_details": failure_details,
+                    }
+
+                    observability_data = json.dumps(
+                        observability_payload,
+                        ensure_ascii=False,
+                    )
+
+                    run.observability_data = observability_data
+
                     # Snapshot sebelum commit agar hasil tetap tersedia
                     # walaupun commit akhir mengalami kegagalan.
                     result = {
@@ -1997,6 +2642,7 @@ def collect_articles(date_from, date_to, source_ids=None):
                         "articles_failed": run.articles_failed,
                         "failure_details": failure_details,
                         "outcomes": dict(outcomes),
+                        "observability_data": observability_data,
                         "error_message": run.error_message,
                     }
 
@@ -2021,6 +2667,7 @@ def collect_articles(date_from, date_to, source_ids=None):
                             run_id,
                             result["error_message"],
                             primary_db=db,
+                            observability_data=observability_data,
                         )
 
                         result["recovery_attempted"] = True

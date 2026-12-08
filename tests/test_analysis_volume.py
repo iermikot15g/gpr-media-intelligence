@@ -170,3 +170,53 @@ def test_volume_rejects_invalid_source_id():
             date(2026, 11, 2),
             source_id=0,
         )
+
+
+def test_volume_uses_wib_date_boundaries(
+    db_session,
+    sample_data,
+):
+    source = sample_data["source_a"]
+
+    boundary_articles = [
+        # 31 Oktober 23:59:59 WIB — di luar periode.
+        ("before", datetime(2026, 10, 31, 16, 59, 59)),
+
+        # 1 November 00:00 WIB — masuk periode.
+        ("start", datetime(2026, 10, 31, 17, 0)),
+
+        # 2 November 23:59:59 WIB — masuk periode.
+        ("last", datetime(2026, 11, 2, 16, 59, 59)),
+
+        # 3 November 00:00 WIB — di luar periode.
+        ("end", datetime(2026, 11, 2, 17, 0)),
+    ]
+
+    for label, published_at in boundary_articles:
+        db_session.add(
+            NewsArticle(
+                source_id=source.id,
+                url=f"https://media-a.example/boundary-{label}",
+                canonical_url=(
+                    f"https://media-a.example/boundary-{label}"
+                ),
+                title=f"Artikel batas {label}",
+                published_at=published_at,
+            )
+        )
+
+    db_session.commit()
+
+    result = analyze_volume(
+        db_session,
+        date(2026, 11, 1),
+        date(2026, 11, 2),
+    )
+
+    # Tiga artikel fixture + dua artikel batas yang masuk periode.
+    assert result["summary"]["total_articles"] == 5
+
+    assert result["daily_trend"] == [
+        {"date": "2026-11-01", "count": 2},
+        {"date": "2026-11-02", "count": 3},
+    ]

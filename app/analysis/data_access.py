@@ -1,4 +1,5 @@
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -7,13 +8,41 @@ from app.models import MediaSource, NewsArticle
 from app.analysis.filters import VolumeFilters
 
 
-def _period_bounds(filters: VolumeFilters) -> tuple[datetime, datetime]:
-    """Menghasilkan batas waktu awal inklusif dan akhir eksklusif."""
+WIB = ZoneInfo("Asia/Jakarta")
 
-    start = datetime.combine(filters.date_from, time.min)
-    end_exclusive = datetime.combine(
-        filters.date_to + timedelta(days=1),
-        time.min,
+
+def published_at_wib_date(value: datetime):
+    """
+    Mengambil tanggal publikasi berdasarkan kalender WIB.
+
+    published_at baru disimpan sebagai UTC naive.
+    """
+    if value is None:
+        return None
+
+    value_utc = value.replace(tzinfo=timezone.utc)
+
+    return value_utc.astimezone(WIB).date()
+
+
+def _period_bounds(filters: VolumeFilters) -> tuple[datetime, datetime]:
+    """Menghasilkan batas UTC naive berdasarkan hari kalender WIB."""
+
+    start = (
+        datetime.combine(filters.date_from, time.min)
+        .replace(tzinfo=WIB)
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
+    )
+
+    end_exclusive = (
+        datetime.combine(
+            filters.date_to + timedelta(days=1),
+            time.min,
+        )
+        .replace(tzinfo=WIB)
+        .astimezone(timezone.utc)
+        .replace(tzinfo=None)
     )
 
     return start, end_exclusive
@@ -65,9 +94,14 @@ def get_daily_article_counts(
 ) -> list[tuple[str, int]]:
     start, end_exclusive = _period_bounds(filters)
 
+    article_date = func.date(
+        NewsArticle.published_at,
+        "+7 hours",
+    )
+
     query = (
         db.query(
-            func.date(NewsArticle.published_at),
+            article_date,
             func.count(NewsArticle.id),
         )
         .filter(
@@ -81,8 +115,8 @@ def get_daily_article_counts(
     return [
         (str(day), count)
         for day, count in query
-        .group_by(func.date(NewsArticle.published_at))
-        .order_by(func.date(NewsArticle.published_at).asc())
+        .group_by(article_date)
+        .order_by(article_date.asc())
         .all()
         if day is not None
     ]
@@ -161,13 +195,18 @@ def get_daily_source_article_counts(
     db: Session,
     filters: VolumeFilters,
 ) -> list[dict]:
-    """Menghitung artikel harian yang dikelompokkan berdasarkan media."""
+    """Menghitung artikel harian per media berdasarkan tanggal WIB."""
 
     start, end_exclusive = _period_bounds(filters)
 
+    article_date = func.date(
+        NewsArticle.published_at,
+        "+7 hours",
+    )
+
     query = (
         db.query(
-            func.date(NewsArticle.published_at).label("article_date"),
+            article_date.label("article_date"),
             MediaSource.id,
             MediaSource.name,
             func.count(NewsArticle.id).label("article_count"),
@@ -187,12 +226,12 @@ def get_daily_source_article_counts(
     rows = (
         query
         .group_by(
-            func.date(NewsArticle.published_at),
+            article_date,
             MediaSource.id,
             MediaSource.name,
         )
         .order_by(
-            func.date(NewsArticle.published_at).asc(),
+            article_date.asc(),
             MediaSource.name.asc(),
         )
         .all()
@@ -200,11 +239,16 @@ def get_daily_source_article_counts(
 
     return [
         {
-            "date": str(article_date),
+            "date": str(article_date_value),
             "source_id": source_id,
             "source_name": source_name,
             "article_count": article_count,
         }
-        for article_date, source_id, source_name, article_count in rows
-        if article_date is not None
+        for (
+            article_date_value,
+            source_id,
+            source_name,
+            article_count,
+        ) in rows
+        if article_date_value is not None
     ]

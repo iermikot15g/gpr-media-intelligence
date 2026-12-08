@@ -6,7 +6,7 @@ import ipaddress
 import json
 import socket
 from datetime import datetime
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -233,6 +233,8 @@ def _extract_homepage_article_urls(
     limit: int = MAX_HOMEPAGE_LINK_CANDIDATES,
 ) -> list[str]:
     """Find likely article links on a homepage without assuming a CMS/feed."""
+    if limit <= 0:
+        return []
     soup = BeautifulSoup(html, "html.parser")
     found = []
     seen = set()
@@ -272,6 +274,203 @@ def _extract_homepage_article_urls(
             continue
         seen.add(normalized)
         found.append(normalized)
+        if len(found) >= limit:
+            break
+
+    return found
+
+
+
+def _extract_homepage_discovery_links(
+    html: str,
+    base_url: str,
+    allowed_host: str,
+    limit: int = MAX_HOMEPAGE_LINK_CANDIDATES,
+) -> list[str]:
+    """
+    Find same-host category, archive, and pagination links
+    without returning likely article URLs.
+    """
+    if limit <= 0:
+        return []
+
+    soup = BeautifulSoup(html, "html.parser")
+    found = []
+    seen = set()
+
+    archive_markers = {"arsip", "archive", "archives"}
+    category_markers = {"kategori", "category"}
+
+    static_extensions = (
+        ".jpg", ".jpeg", ".png", ".gif", ".webp",
+        ".svg", ".pdf", ".xml", ".css", ".js",
+        ".zip", ".mp4", ".mp3",
+    )
+
+    excluded_route_markers = {
+        "tag", "author", "authors", "search", "cari",
+        "login", "register", "wp-admin", "wp-json",
+    }
+
+    for anchor in soup.find_all("a", href=True):
+        href = (anchor.get("href") or "").strip()
+
+        if not href or href.startswith(
+            ("#", "javascript:", "mailto:", "tel:")
+        ):
+            continue
+
+        absolute = urljoin(base_url, href).split("#", 1)[0]
+        parsed = urlparse(absolute)
+
+        if parsed.scheme not in ("http", "https"):
+            continue
+
+        if (
+            not parsed.hostname
+            or parsed.hostname.rstrip(".").lower()
+            != allowed_host.rstrip(".").lower()
+            or parsed.username
+            or parsed.password
+        ):
+            continue
+
+        path = parsed.path.strip("/")
+
+        segments = [
+            part.lower()
+            for part in path.split("/")
+            if part
+        ]
+
+        query_params = parse_qs(parsed.query)
+
+        is_query_pagination = any(
+            key.lower() in {"page", "paged"}
+            and any(value.isdigit() and int(value) > 1 for value in values)
+            for key, values in query_params.items()
+        )
+
+        if not segments:
+            if is_query_pagination:
+                normalized = absolute.rstrip("/")
+
+                if normalized not in seen:
+                    seen.add(normalized)
+                    found.append(normalized)
+
+                if len(found) >= limit:
+                    break
+
+            continue
+
+        if not segments:
+            continue
+
+        last = segments[-1]
+
+        # Hindari file statis dan dokumen.
+        if last.endswith(static_extensions):
+            continue
+
+        # Jangan menelusuri rute artikel sebagai halaman discovery.
+        if any(
+            segment in ARTICLE_PATH_MARKERS
+            for segment in segments
+        ):
+            continue
+
+        # Jangan menelusuri tag, author, pencarian, atau administrasi.
+        if any(
+            segment in excluded_route_markers
+            for segment in segments
+        ):
+            continue
+
+        # Pagination: /page/2/ atau /nasional/page/2/
+        is_pagination = any(
+            segments[index] == "page"
+            and index + 1 < len(segments)
+            and segments[index + 1].isdigit()
+            for index in range(len(segments) - 1)
+        )
+
+        # Arsip tanggal: /2026/12/ atau /2026/12/05/
+        is_date_archive = (
+            len(segments) in (2, 3)
+            and len(segments[0]) == 4
+            and segments[0].isdigit()
+            and segments[1].isdigit()
+            and 1 <= int(segments[1]) <= 12
+            and (
+                len(segments) == 2
+                or (
+                    segments[2].isdigit()
+                    and 1 <= int(segments[2]) <= 31
+                )
+            )
+        )
+
+        # Arsip berbasis slug: /arsip/ atau /archive/2026/
+        is_archive = any(
+            segment in archive_markers
+            for segment in segments
+        )
+
+        # Kategori bertingkat:
+        # /kategori/pemerintahan/
+        # /category/politik/
+        is_nested_category = (
+            len(segments) == 2
+            and segments[0] in category_markers
+            and segments[1] not in NON_ARTICLE_PATHS
+            and len(segments[1]) >= 2
+        )
+
+        # Kategori umum: /nasional/ atau /daerah/
+        is_simple_category = (
+            len(segments) == 1
+            and segments[0] not in NON_ARTICLE_PATHS
+            and not (
+                len(last) >= 12
+                and ("-" in last or "_" in last)
+            )
+        )
+
+        if is_pagination:
+            # Segmen terlarang tetap dikecualikan.
+            if any(
+                segment in NON_ARTICLE_PATHS
+                and segment != "page"
+                for segment in segments
+            ):
+                continue
+
+        elif is_nested_category:
+            pass
+
+        elif is_date_archive or is_archive:
+            if any(
+                segment in NON_ARTICLE_PATHS
+                for segment in segments
+            ):
+                continue
+
+        elif is_simple_category:
+            pass
+
+        else:
+            continue
+
+        # Normalisasi dan deduplikasi URL.
+        normalized = absolute.rstrip("/")
+
+        if normalized in seen:
+            continue
+
+        seen.add(normalized)
+        found.append(normalized)
+
         if len(found) >= limit:
             break
 

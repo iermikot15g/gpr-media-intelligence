@@ -156,6 +156,7 @@ class CollectionRun(Base):
 
     status = Column(String(30), default="running")
     error_message = Column(Text, nullable=True)
+    observability_data = Column(Text, nullable=True)
 
 
 # =========================================================
