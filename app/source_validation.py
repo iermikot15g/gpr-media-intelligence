@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.models import MediaSource, SourceValidationRun
 
+from app.pinned_transport import PinnedHTTPTransport
+
 # Keep the genuine HTTPX client type even when collector tests monkeypatch
 # httpx.Client. Only genuine network clients require DNS resolution here.
 _HTTPX_CLIENT_CLASS = httpx.Client
@@ -121,11 +123,18 @@ def safe_get(client: httpx.Client, url: str, allowed_host: str):
     current = url
     is_real_http_client = isinstance(client, _HTTPX_CLIENT_CLASS)
 
+    transport = getattr(client, "_transport", None)
+    uses_pinned_transport = getattr(
+        transport,
+        "dns_pinning_enabled",
+        False,
+    )
+
     for _ in range(MAX_REDIRECTS + 1):
         validate_public_url(
             current,
             allowed_host=allowed_host,
-            resolve_dns=is_real_http_client,
+            resolve_dns=is_real_http_client and not uses_pinned_transport,
         )
         response = client.get(current, follow_redirects=False)
 
@@ -518,6 +527,7 @@ def validate_source(db: Session, source: MediaSource) -> dict:
             timeout=TIMEOUT,
             headers={"User-Agent": USER_AGENT},
             trust_env=False,
+            transport=PinnedHTTPTransport(trust_env=False),
         ) as client:
             home = safe_get(client, base_url, host)
             home.raise_for_status()

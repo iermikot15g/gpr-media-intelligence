@@ -1906,3 +1906,9 @@ def test_get_validated_article_content_rejects_invalid_content():
     assert collector._get_validated_article_content(
         {"content": 123}
     ) is None
+
+def test_collector_uses_shared_validation_safe_get():
+    from app import collector
+    from app import source_validation
+
+    assert collector.validation_safe_get is source_validation.safe_get

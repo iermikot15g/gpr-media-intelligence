@@ -36,6 +36,8 @@ from bs4 import BeautifulSoup
 
 from zoneinfo import ZoneInfo
 
+from app.pinned_transport import PinnedHTTPTransport
+
 
 logger = logging.getLogger(__name__)
 
@@ -1707,6 +1709,7 @@ def collect_articles(date_from, date_to, source_ids=None):
             follow_redirects=False,
             trust_env=False,
             headers={"User-Agent": USER_AGENT},
+            transport=PinnedHTTPTransport(trust_env=False),
         ) as client:
 
             for source in sources:
@@ -2284,6 +2287,7 @@ def collect_articles(date_from, date_to, source_ids=None):
                 follow_redirects=False,
                 trust_env=False,
                 headers={"User-Agent": USER_AGENT},
+                transport=PinnedHTTPTransport(trust_env=False),
             ) as retry_client:
 
                 for retry_item in retry_queue:

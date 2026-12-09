@@ -1,10 +1,18 @@
 import pytest
+import socket
+from unittest.mock import Mock
+import httpx
+
+from app.pinned_transport import PinnedHTTPTransport
 
 from app.source_validation import (
+    MAX_REDIRECTS,
+    MAX_RESPONSE_BYTES,
     UnsafeTarget,
     _extract_homepage_article_urls,
     _extract_metadata,
     normalize_base_url,
+    safe_get,
     validate_public_url,
 )
 
@@ -77,3 +85,217 @@ def test_homepage_discovery_deduplicates_links_and_ignores_non_article_links():
         html, "https://www.memoonline.co.id/", "www.memoonline.co.id"
     )
     assert urls == ["https://www.memoonline.co.id/berita/judul-berita-yang-cukup-panjang"]
+
+def test_safe_get_rejects_redirect_to_private_ip():
+    client = Mock()
+
+    response = Mock()
+    response.status_code = 302
+    response.headers = {
+        "location": "http://127.0.0.1/admin"
+    }
+    response.url = "https://example.com/start"
+
+    client.get.return_value = response
+
+    with pytest.raises(UnsafeTarget):
+        safe_get(
+            client,
+            "https://example.com/start",
+            allowed_host="example.com",
+        )
+
+    # Tidak boleh ada permintaan HTTP kedua ke alamat tujuan redirect.
+    assert client.get.call_count == 1
+
+def test_safe_get_rejects_redirect_to_different_host():
+    client = Mock()
+
+    response = Mock()
+    response.status_code = 302
+    response.headers = {
+        "location": "https://attacker.example/redirect"
+    }
+    response.url = "https://example.com/start"
+
+    client.get.return_value = response
+
+    with pytest.raises(UnsafeTarget):
+        safe_get(
+            client,
+            "https://example.com/start",
+            allowed_host="example.com",
+        )
+
+    assert client.get.call_count == 1
+
+def test_safe_get_rejects_too_many_redirects():
+    client = Mock()
+
+    response = Mock()
+    response.status_code = 302
+    response.headers = {
+        "location": "/next"
+    }
+    response.url = "https://example.com/start"
+
+    client.get.return_value = response
+
+    with pytest.raises(ValueError, match="Terlalu banyak pengalihan"):
+        safe_get(
+            client,
+            "https://example.com/start",
+            allowed_host="example.com",
+        )
+
+    assert client.get.call_count == MAX_REDIRECTS + 1
+
+def test_validate_public_url_rejects_dns_resolution_failure(monkeypatch):
+    def fake_getaddrinfo(*args, **kwargs):
+        raise socket.gaierror("DNS resolution failed")
+
+    monkeypatch.setattr(
+        "app.source_validation.socket.getaddrinfo",
+        fake_getaddrinfo,
+    )
+
+    with pytest.raises(UnsafeTarget):
+        validate_public_url(
+            "https://example.com/article",
+            allowed_host="example.com",
+        )
+
+def test_validate_public_url_rejects_dns_resolving_to_private_ip(monkeypatch):
+    def fake_getaddrinfo(*args, **kwargs):
+        return [
+            (
+                socket.AF_INET,
+                socket.SOCK_STREAM,
+                6,
+                "",
+                ("192.168.1.10", 443),
+            )
+        ]
+
+    monkeypatch.setattr(
+        "app.source_validation.socket.getaddrinfo",
+        fake_getaddrinfo,
+    )
+
+    with pytest.raises(UnsafeTarget):
+        validate_public_url(
+            "https://example.com/article",
+            allowed_host="example.com",
+        )
+
+def test_safe_get_handles_connection_timeout():
+    client = Mock()
+    client.get.side_effect = __import__("httpx").TimeoutException(
+        "Connection timed out"
+    )
+
+    with pytest.raises(__import__("httpx").TimeoutException):
+        safe_get(
+            client,
+            "https://example.com/start",
+            allowed_host="example.com",
+        )
+
+    assert client.get.call_count == 1
+
+def test_safe_get_rejects_response_larger_than_max_bytes():
+    client = Mock()
+
+    response = Mock()
+    response.status_code = 200
+    response.headers = {}
+    response.content = b"x" * (MAX_RESPONSE_BYTES + 1)
+    response.text = "x" * (MAX_RESPONSE_BYTES + 1)
+    response.url = "https://example.com/article"
+
+    client.get.return_value = response
+
+    with pytest.raises(
+        ValueError,
+        match="Respons website melebihi batas ukuran validasi",
+    ):
+        safe_get(
+            client,
+            "https://example.com/article",
+            allowed_host="example.com",
+        )
+
+    assert client.get.call_count == 1
+
+def test_safe_get_uses_pinned_transport_for_every_redirect_hop(monkeypatch):
+    client = httpx.Client(
+        transport=PinnedHTTPTransport(trust_env=False),
+        trust_env=False,
+    )
+
+    first_response = Mock()
+    first_response.status_code = 302
+    first_response.headers = {"location": "/next"}
+    first_response.url = "https://example.com/start"
+
+    final_response = Mock()
+    final_response.status_code = 200
+    final_response.headers = {}
+    final_response.content = b"ok"
+    final_response.text = "ok"
+    final_response.url = "https://example.com/next"
+
+    client.get = Mock(
+        side_effect=[first_response, final_response]
+    )
+
+    validated_urls = []
+    original_validate = validate_public_url
+
+    def track_validation(url, allowed_host=None, *, resolve_dns=True):
+        validated_urls.append((url, resolve_dns))
+        return original_validate(
+            url,
+            allowed_host=allowed_host,
+            resolve_dns=resolve_dns,
+        )
+
+    monkeypatch.setattr(
+        "app.source_validation.validate_public_url",
+        track_validation,
+    )
+
+    def unexpected_dns_lookup(*args, **kwargs):
+        raise AssertionError(
+            "safe_get tidak boleh melakukan DNS preflight "
+            "ketika pinned transport digunakan."
+        )
+
+    monkeypatch.setattr(
+        "app.source_validation.socket.getaddrinfo",
+        unexpected_dns_lookup,
+    )
+
+    try:
+        response = safe_get(
+            client,
+            "https://example.com/start",
+            allowed_host="example.com",
+        )
+
+        assert response.status_code == 200
+        assert client.get.call_count == 2
+
+        assert validated_urls == [
+            ("https://example.com/start", False),
+            ("https://example.com/next", False),
+        ]
+
+        assert getattr(
+            client._transport,
+            "dns_pinning_enabled",
+            False,
+        ) is True
+
+    finally:
+        client.close()
