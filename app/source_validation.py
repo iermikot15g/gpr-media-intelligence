@@ -9,6 +9,7 @@ from datetime import datetime
 from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
+import zlib
 from bs4 import BeautifulSoup
 from urllib.robotparser import RobotFileParser
 from sqlalchemy.orm import Session
@@ -112,13 +113,107 @@ def validate_public_url(
                 raise UnsafeTarget(f"Alamat tujuan privat atau khusus ditolak: {address}")
     return url
 
+def _read_bounded_response_body(response: httpx.Response) -> bytes:
+    """Read and decode a response without exceeding the body size limit."""
+
+    if response.is_stream_consumed:
+        body = response.content
+
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ValueError(
+                "Respons website melebihi batas ukuran validasi."
+            )
+
+        return body
+
+    content_encoding = (
+        response.headers.get("content-encoding", "").strip().lower()
+    )
+
+    if content_encoding in ("", "identity"):
+        decoder = None
+    elif content_encoding == "gzip":
+        decoder = zlib.decompressobj(
+            zlib.MAX_WBITS | 16
+        )
+    elif content_encoding == "deflate":
+        decoder = zlib.decompressobj()
+    else:
+        raise ValueError(
+            "Encoding respons website tidak didukung."
+        )
+
+    body = bytearray()
+    first_deflate_attempt = True
+    use_raw_deflate = False
+
+    raw_chunks = response.iter_raw(chunk_size=64 * 1024)
+
+    for chunk in raw_chunks:
+        if decoder is None:
+            body.extend(chunk)
+
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError(
+                    "Respons website melebihi batas ukuran validasi."
+                )
+
+            continue
+
+        pending = chunk
+
+        while pending:
+            remaining = MAX_RESPONSE_BYTES - len(body)
+
+            try:
+                decoded = decoder.decompress(
+                    pending,
+                    remaining + 1,
+                )
+            except zlib.error as exc:
+                if (
+                    content_encoding == "deflate"
+                    and first_deflate_attempt
+                    and not use_raw_deflate
+                ):
+                    decoder = zlib.decompressobj(
+                        -zlib.MAX_WBITS
+                    )
+                    use_raw_deflate = True
+                    continue
+
+                raise ValueError(
+                    "Dekompresi respons website gagal."
+                ) from exc
+
+            first_deflate_attempt = False
+            body.extend(decoded)
+
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError(
+                    "Respons website melebihi batas ukuran validasi."
+                )
+
+            if decoder.unused_data:
+                raise ValueError(
+                    "Data tambahan setelah kompresi respons website."
+                )
+
+            pending = decoder.unconsumed_tail
+
+    if decoder is not None and not decoder.eof:
+        raise ValueError(
+            "Data respons website tidak lengkap."
+        )
+
+    return bytes(body)
 
 def safe_get(client: httpx.Client, url: str, allowed_host: str):
-    """GET dengan validasi target dan redirect sebelum setiap request.
+    """GET dengan validasi target, redirect, dan batas body saat streaming.
 
-    Resolusi DNS diwajibkan untuk HTTPX Client nyata. Test doubles tidak
-    membuka koneksi jaringan sehingga cukup melewati pemeriksaan DNS, tetapi
-    tetap melewati pemeriksaan skema, port, host, dan IP literal.
+    HTTPX Client nyata membaca body secara streaming dan membatasi ukuran
+    data setelah dekompresi. Test doubles mempertahankan jalur kompatibilitas
+    berbasis get() karena tidak membuka koneksi jaringan.
     """
     current = url
     is_real_http_client = isinstance(client, _HTTPX_CLIENT_CLASS)
@@ -136,55 +231,124 @@ def safe_get(client: httpx.Client, url: str, allowed_host: str):
             allowed_host=allowed_host,
             resolve_dns=is_real_http_client and not uses_pinned_transport,
         )
-        response = client.get(current, follow_redirects=False)
 
-        # HTTPX real mengembalikan Headers dan bytes. Pemeriksaan bertipe ini
-        # juga membuat response mock sederhana dapat dipakai dalam unit test.
-        headers = getattr(response, "headers", {})
-        content_length = None
-        if hasattr(headers, "get"):
-            try:
-                candidate_length = headers.get("content-length")
-                if isinstance(candidate_length, str):
-                    content_length = candidate_length
-            except Exception:
-                content_length = None
+        if is_real_http_client:
+            next_url = None
 
-        if content_length:
-            try:
-                if int(content_length) > MAX_RESPONSE_BYTES:
+            with client.stream(
+                "GET",
+                current,
+                follow_redirects=False,
+            ) as streamed_response:
+                headers = streamed_response.headers
+                content_length = headers.get("content-length")
+
+                if content_length:
+                    try:
+                        if int(content_length) > MAX_RESPONSE_BYTES:
+                            raise ValueError(
+                                "Respons website melebihi batas ukuran validasi."
+                            )
+                    except ValueError as exc:
+                        if "melebihi batas" in str(exc):
+                            raise
+                        raise ValueError(
+                            "Header ukuran respons website tidak valid."
+                        ) from exc
+
+                status_code = streamed_response.status_code
+                location = headers.get("location")
+
+                if (
+                    status_code in (301, 302, 303, 307, 308)
+                    and isinstance(location, str)
+                    and location.strip()
+                ):
+                    next_url = urljoin(
+                        str(streamed_response.url),
+                        location,
+                    )
+                else:
+                    body = _read_bounded_response_body(streamed_response)
+
+                    response_headers = httpx.Headers(headers)
+                    response_headers.pop("content-encoding", None)
+                    response_headers.pop("content-length", None)
+
+                    return httpx.Response(
+                        status_code=status_code,
+                        headers=response_headers,
+                        content=body,
+                        request=streamed_response.request,
+                    )
+
+            # Keluar dari context manager terlebih dahulu agar respons
+            # redirect ditutup sebelum request berikutnya.
+            if next_url is not None:
+                current = next_url
+                continue
+
+        else:
+            # Jalur kompatibilitas untuk Mock/ MagicMock dalam unit test.
+            response = client.get(current, follow_redirects=False)
+            headers = getattr(response, "headers", {})
+
+            content_length = None
+            if hasattr(headers, "get"):
+                try:
+                    candidate_length = headers.get("content-length")
+                    if isinstance(candidate_length, str):
+                        content_length = candidate_length
+                except Exception:
+                    content_length = None
+
+            if content_length:
+                try:
+                    if int(content_length) > MAX_RESPONSE_BYTES:
+                        raise ValueError(
+                            "Respons website melebihi batas ukuran validasi."
+                        )
+                except ValueError as exc:
+                    if "melebihi batas" in str(exc):
+                        raise
+                    raise ValueError(
+                        "Header ukuran respons website tidak valid."
+                    ) from exc
+
+            status_code = getattr(response, "status_code", None)
+
+            if status_code not in (301, 302, 303, 307, 308):
+                body = getattr(response, "content", None)
+
+                if isinstance(body, (bytes, bytearray, memoryview, str)):
+                    body_size = len(body)
+                else:
+                    text_body = getattr(response, "text", None)
+                    body_size = (
+                        len(text_body.encode("utf-8"))
+                        if isinstance(text_body, str)
+                        else 0
+                    )
+
+                if body_size > MAX_RESPONSE_BYTES:
                     raise ValueError(
                         "Respons website melebihi batas ukuran validasi."
                     )
-            except ValueError as exc:
-                if "melebihi batas" in str(exc):
-                    raise
-                raise ValueError(
-                    "Header ukuran respons website tidak valid."
-                ) from exc
 
-        status_code = getattr(response, "status_code", None)
-        if status_code not in (301, 302, 303, 307, 308):
-            body = getattr(response, "content", None)
-            if isinstance(body, (bytes, bytearray, memoryview, str)):
-                body_size = len(body)
-            else:
-                text_body = getattr(response, "text", None)
-                body_size = len(text_body.encode("utf-8")) if isinstance(
-                    text_body, str
-                ) else 0
-            if body_size > MAX_RESPONSE_BYTES:
-                raise ValueError(
-                    "Respons website melebihi batas ukuran validasi."
-                )
-            return response
+                return response
 
-        location = headers.get("location") if hasattr(headers, "get") else None
-        if not isinstance(location, str) or not location.strip():
-            return response
+            location = (
+                headers.get("location")
+                if hasattr(headers, "get")
+                else None
+            )
 
-        response_url = getattr(response, "url", current)
-        current = urljoin(str(response_url), location)
+            if not isinstance(location, str) or not location.strip():
+                return response
+
+            response_url = getattr(response, "url", current)
+            current = urljoin(str(response_url), location)
+            continue
 
     raise ValueError("Terlalu banyak pengalihan website.")
 

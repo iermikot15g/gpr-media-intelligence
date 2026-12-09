@@ -2,8 +2,10 @@ import pytest
 import socket
 from unittest.mock import Mock
 import httpx
+import gzip
 
 from app.pinned_transport import PinnedHTTPTransport
+from contextlib import nullcontext
 
 from app.source_validation import (
     MAX_REDIRECTS,
@@ -227,6 +229,94 @@ def test_safe_get_rejects_response_larger_than_max_bytes():
 
     assert client.get.call_count == 1
 
+
+
+def test_safe_get_stops_streaming_when_decoded_body_exceeds_limit():
+    chunks_read = []
+    response_closed = []
+
+    def body_chunks():
+        chunks = [
+            b"x" * MAX_RESPONSE_BYTES,
+            b"y",
+        ]
+        for chunk in chunks:
+            chunks_read.append(len(chunk))
+            yield chunk
+
+    class TrackingStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield from body_chunks()
+
+        def close(self):
+            response_closed.append(True)
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={},
+            stream=TrackingStream(),
+            request=request,
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+
+    try:
+        with pytest.raises(
+            ValueError,
+            match="Respons website melebihi batas ukuran validasi",
+        ):
+            safe_get(
+                client,
+                "https://example.com/article",
+                allowed_host="example.com",
+            )
+
+        assert chunks_read == [
+            MAX_RESPONSE_BYTES,
+            1,
+        ]
+        assert response_closed == [True]
+    finally:
+        client.close()
+
+
+def test_safe_get_accepts_response_exactly_at_max_bytes():
+    class ExactSizeStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"x" * MAX_RESPONSE_BYTES
+
+        def close(self):
+            pass
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            stream=ExactSizeStream(),
+            request=request,
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+
+    try:
+        response = safe_get(
+            client,
+            "https://example.com/article",
+            allowed_host="example.com",
+        )
+
+        assert response.status_code == 200
+        assert len(response.content) == MAX_RESPONSE_BYTES
+    finally:
+        client.close()
+
+
 def test_safe_get_uses_pinned_transport_for_every_redirect_hop(monkeypatch):
     client = httpx.Client(
         transport=PinnedHTTPTransport(trust_env=False),
@@ -241,12 +331,22 @@ def test_safe_get_uses_pinned_transport_for_every_redirect_hop(monkeypatch):
     final_response = Mock()
     final_response.status_code = 200
     final_response.headers = {}
-    final_response.content = b"ok"
-    final_response.text = "ok"
     final_response.url = "https://example.com/next"
+    final_response.request = httpx.Request(
+        "GET",
+        "https://example.com/next",
+    )
+    final_response.iter_raw = Mock(
+        return_value=iter([b"ok"])
+    )
+    final_response.is_stream_consumed = False
+    final_response.headers = {}
 
-    client.get = Mock(
-        side_effect=[first_response, final_response]
+    client.stream = Mock(
+        side_effect=[
+            nullcontext(first_response),
+            nullcontext(final_response),
+        ]
     )
 
     validated_urls = []
@@ -284,7 +384,8 @@ def test_safe_get_uses_pinned_transport_for_every_redirect_hop(monkeypatch):
         )
 
         assert response.status_code == 200
-        assert client.get.call_count == 2
+        assert response.content == b"ok"
+        assert client.stream.call_count == 2
 
         assert validated_urls == [
             ("https://example.com/start", False),
@@ -297,5 +398,81 @@ def test_safe_get_uses_pinned_transport_for_every_redirect_hop(monkeypatch):
             False,
         ) is True
 
+    finally:
+        client.close()
+
+
+def test_safe_get_limits_decompressed_response_size():
+    compressed_body = gzip.compress(
+        b"x" * (MAX_RESPONSE_BYTES + 1)
+    )
+
+    assert len(compressed_body) < MAX_RESPONSE_BYTES
+
+    def handler(request):
+        return httpx.Response(
+            200,
+            headers={
+                "content-encoding": "gzip",
+                "content-length": str(len(compressed_body)),
+            },
+            stream=httpx.ByteStream(compressed_body),
+            request=request,
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+
+    try:
+        with pytest.raises(
+            ValueError,
+            match="Respons website melebihi batas ukuran validasi",
+        ):
+            safe_get(
+                client,
+                "https://example.com/article",
+                allowed_host="example.com",
+            )
+    finally:
+        client.close()
+
+
+def test_safe_get_propagates_timeout_during_streaming():
+    stream_closed = []
+
+    def handler(request):
+        class TimeoutStream(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b"partial response"
+                raise httpx.ReadTimeout(
+                    "Timeout saat membaca response",
+                    request=request,
+                )
+
+            def close(self):
+                stream_closed.append(True)
+
+        return httpx.Response(
+            200,
+            stream=TimeoutStream(),
+            request=request,
+        )
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler),
+        trust_env=False,
+    )
+
+    try:
+        with pytest.raises(httpx.ReadTimeout):
+            safe_get(
+                client,
+                "https://example.com/article",
+                allowed_host="example.com",
+            )
+
+        assert stream_closed == [True]
     finally:
         client.close()
